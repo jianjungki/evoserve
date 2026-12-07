@@ -108,11 +108,39 @@ class ExperienceBank:
                 continue
             if rank[effect.coverage] > rank[min_coverage]:
                 continue
+            if effect.mechanism == "tp=2" and effect.environment.model_family != target.model_family:
+                # TP is mostly a layout property: a sign flip from another family
+                # is layout evidence, not a transferable mechanism effect.
+                continue
             if exclude_same_task and effect.environment.model_family == target.model_family and effect.environment.gpu_sku == target.gpu_sku:
                 continue
             eligible.append((effect.coverage, effect.environment.distance(target), effect))
         eligible.sort(key=lambda item: (rank[item[0]], item[1]))
         return [item[2] for item in eligible]
+
+    def _weighted_effect(
+        self, target: Environment, mechanism: str, *, exclude_same_task: bool = True
+    ) -> float | None:
+        """Distance-weighted mean of matching effects, minus a sign-flip penalty.
+
+        Near evidence dominates; a mechanism that flips sign across SKUs keeps
+        only a discounted residual instead of the largest observed magnitude.
+        """
+        rows = [
+            (effect.environment.distance(target), effect.log_speedup)
+            for effect in self.retrieve(target, exclude_same_task=exclude_same_task)
+            if effect.mechanism == mechanism
+        ]
+        if not rows:
+            return None
+        weights = [math.exp(-distance) for distance, _ in rows]
+        total = sum(weights)
+        mean = sum(w * value for w, (_, value) in zip(weights, rows)) / total
+        positive = any(value > 0 for _, value in rows)
+        negative = any(value < 0 for _, value in rows)
+        if positive and negative:
+            mean *= 0.5
+        return mean
 
     def best_knobs(self, target: Environment) -> tuple[Mapping[str, Any], tuple[str, ...]] | None:
         candidates = [o for o in self.observations if o.verified and o.environment.gpu_sku != target.gpu_sku]
@@ -121,12 +149,21 @@ class ExperienceBank:
         best = min(candidates, key=lambda o: o.step_s * math.exp(o.environment.distance(target)))
         return best.knobs, best.patches
 
-    def priors(self, target: Environment) -> dict[str, float]:
+    def best_observation(self, target: Environment) -> Observation | None:
+        """Closest verified observation regardless of SKU (the 'all experience' arm)."""
+        candidates = [o for o in self.observations if o.verified]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda o: (o.environment.distance(target), o.step_s))
+
+    def priors(self, target: Environment, *, exclude_same_task: bool = True) -> dict[str, float]:
         priors: dict[str, float] = {}
-        for effect in self.retrieve(target):
-            key = effect.mechanism
-            if key not in priors or abs(effect.log_speedup) > abs(priors[key]):
-                priors[key] = effect.log_speedup
+        for effect in self.retrieve(target, exclude_same_task=exclude_same_task):
+            if effect.mechanism in priors:
+                continue
+            value = self._weighted_effect(target, effect.mechanism, exclude_same_task=exclude_same_task)
+            if value is not None:
+                priors[effect.mechanism] = value
         return priors
 
     def save(self, path: str | os.PathLike[str]) -> None:
@@ -173,13 +210,36 @@ class ExperienceBank:
 
 
 def seed_bank_from_table() -> ExperienceBank:
-    """The eleven seed packs' sign-flip structure, encoded as environment records."""
+    """The eleven seed packs' sign-flip structure, encoded as environment records.
+
+    Each pack carries both a verified observation (for warm starts) and an
+    effect row (for prior transfer), mirroring the paper's pack layout.
+    """
     bank = ExperienceBank()
-    h20 = Environment("H20", 1, 8, "nvlink", "megatron", "qwen3", "8", "8k", "tp2")
-    h100 = Environment("H100", 1, 8, "nvlink", "megatron", "qwen3", "8", "8k", "tp2")
-    h200 = Environment("H200", 1, 8, "nvlink", "megatron", "qwen3", "8", "8k", "tp2")
-    h200_27 = Environment("H200", 1, 8, "nvlink", "megatron", "qwen3", "27", "8k", "tp4")
-    h100x2 = Environment("H100", 2, 8, "ib400", "megatron", "qwen3", "35", "8k", "ep8")
+    base = dict(tp=2, ep=1, mbs=2, recompute="none", liger=False, compile=True,
+                fp8=True, overlap_grad=False, seq_parallel=False, nccl_channels=32)
+    frozen = {"tp": 2, "ep": 1, "mbs": 1, "recompute": "full", "liger": True, "compile": False,
+              "fp8": False, "overlap_grad": False, "seq_parallel": False, "nccl_channels": 8}
+    packs = [
+        (Environment("H20", 1, 8, "nvlink", "megatron", "qwen3.5", "8", "8k", "tp2"),
+         1.62 / 1.58, (frozen | {"fp8": True, "compile": True}, ("fused_norm",))),
+        (Environment("H100", 1, 8, "nvlink", "megatron", "qwen3.5", "8", "8k", "tp2"),
+         1.62 / 1.30, (base, ("fused_norm", "fused_swiglu"))),
+        (Environment("H200", 1, 8, "nvlink", "megatron", "qwen3.5", "8", "8k", "tp2"),
+         1.62 / 1.24, (base | {"tp": 1, "mbs": 4}, ("fused_norm",))),
+        (Environment("H200", 1, 8, "nvlink", "megatron", "qwen3.5", "27", "8k", "tp4"),
+         4.50 / 1.40, (frozen | {"tp": 4, "mbs": 2, "recompute": "none", "compile": True},
+                       ("fused_norm", "fused_rope", "fused_swiglu"))),
+        (Environment("H100", 2, 8, "ib400", "megatron", "qwen3.5", "35", "8k", "ep8"),
+         1.89 / 1.35, (frozen | {"tp": 1, "ep": 8, "recompute": "none", "compile": True,
+                                 "nccl_channels": 32},
+                       ("fused_swiglu", "bucketed_grad_norm"))),
+    ]
+    for env, step_s, (knobs, patches) in packs:
+        bank.add_observation(Observation(
+            env, knobs, patches, step_s=step_s, peak_memory_gib=0.0, verified=True
+        ))
+    h20, h100, h200, h200_27, h100x2 = (pack[0] for pack in packs)
     bank.add_effective("fp8=on", math.log(1.58), h20)
     bank.add_effective("fp8=on", math.log(1.30), h200)
     bank.add_effective("tp=2", math.log(1.24), h20)

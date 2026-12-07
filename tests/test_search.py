@@ -37,12 +37,39 @@ def test_experience_transfer_helps_or_matches_cold_start():
     assert warm.speedup >= cold.speedup - 0.05
 
 
+def test_experience_priors_do_not_invert_a_sign_flip():
+    """A lever that helps on H20 but hurts on H100 must not be blindly copied."""
+    from rsi_repro.infrarsi.experience import Environment, ExperienceBank
+
+    bank = ExperienceBank()
+    far = Environment("H20", 1, 8, "nvlink", "megatron", "other", "70", "8k", "tp2")
+    near = Environment("H100", 1, 8, "nvlink", "megatron", "other", "70", "8k", "tp2")
+    bank.add_effective("fp8=on", math.log(1.6), far)
+    bank.add_effective("fp8=on", math.log(0.9), near)
+    target = Environment("H100", 1, 8, "nvlink", "megatron", "mine", "9", "8k", "tp2")
+    prior = bank.priors(target)["fp8=on"]
+    assert prior < 0.2
+
+
 def test_search_is_deterministic_for_a_seed():
     wl = WORKLOADS["qwen3.5-35b-a3b"]
     contract = contract_for(wl)
     a = run_campaign(wl, contract, config=SearchConfig(budget_trials=10, seed=9))
     b = run_campaign(wl, contract, config=SearchConfig(budget_trials=10, seed=9))
     assert [t.candidate.signature for t in a.trials] == [t.candidate.signature for t in b.trials]
+
+
+def test_all_accepted_layouts_fit_the_allocated_gpus():
+    """Every retained trial must satisfy tp * ep <= world_size."""
+    for key in ("qwen3.5-9b", "gemma-4-26b-a4b", "qwen3.5-35b-a3b"):
+        wl = WORKLOADS[key]
+        result = run_campaign(wl, contract_for(wl), config=SearchConfig(budget_trials=12, seed=11))
+        for trial in result.trials:
+            tp = int(trial.candidate.knobs["tp"])
+            ep = int(trial.candidate.knobs["ep"])
+            assert tp * ep <= wl.world_size, (key, tp, ep, wl.world_size)
+            if not wl.moe:
+                assert ep == 1, (key, ep)
 
 
 def test_contrarian_probe_recovers_a_vetoed_high_impact_knob():

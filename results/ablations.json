@@ -4,24 +4,24 @@
     "rows": [
       {
         "setting": "strict 0.10%",
-        "speedup": 1.1970961195381211,
-        "trials": 16,
-        "gpu_hours": 2.5077001530576037,
-        "valid": 4
+        "speedup": 1.5289703048002823,
+        "trials": 20,
+        "gpu_hours": 2.98655242201904,
+        "valid": 6
       },
       {
         "setting": "default 3.00%",
-        "speedup": 1.8908850331251568,
-        "trials": 16,
-        "gpu_hours": 2.214473464035476,
-        "valid": 16
+        "speedup": 1.9066504896078493,
+        "trials": 20,
+        "gpu_hours": 2.664748670682968,
+        "valid": 20
       },
       {
         "setting": "relaxed 50.00%",
-        "speedup": 1.8908850331251568,
-        "trials": 16,
-        "gpu_hours": 2.214473464035476,
-        "valid": 16
+        "speedup": 1.9066504896078493,
+        "trials": 20,
+        "gpu_hours": 2.664748670682968,
+        "valid": 20
       }
     ]
   },
@@ -29,19 +29,22 @@
     "paper_table": "InfraRSI Table 5",
     "arms": {
       "cold start": {
-        "speedup": 1.8232744420110154,
-        "trial_to_90pct": 8,
-        "gpu_hours": 1.950337860740361
+        "speedup": 1.7894120714084785,
+        "trial_to_90pct": 7,
+        "gpu_hours": 2.343018391943844,
+        "accepted_trials": 16
       },
       "all experience": {
-        "speedup": 1.8565763527849235,
-        "trial_to_90pct": 6,
-        "gpu_hours": 1.9522566691526442
+        "speedup": 1.887633651609376,
+        "trial_to_90pct": 7,
+        "gpu_hours": 2.2908912392167142,
+        "accepted_trials": 18
       },
       "cross-SKU": {
-        "speedup": 1.8565763527849235,
-        "trial_to_90pct": 6,
-        "gpu_hours": 1.9522566691526442
+        "speedup": 1.9788765947208447,
+        "trial_to_90pct": 16,
+        "gpu_hours": 2.4395463319445314,
+        "accepted_trials": 18
       }
     }
   },

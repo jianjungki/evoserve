@@ -129,6 +129,10 @@ class ParallelConfig:
     def label(self) -> str:
         return f"TP{self.tp}EP{self.ep}DP{self.dp}CP{self.cp}"
 
+    @property
+    def chips(self) -> int:
+        return self.tp * self.ep * self.dp * self.cp
+
 
 @dataclasses.dataclass
 class ConfigEstimate:
@@ -178,6 +182,11 @@ class CostModel:
             bytes_moved += 2 * activation_bytes
         return bytes_moved
 
+    def _link_gbs(self, cfg: ParallelConfig) -> float:
+        """Cross-node layouts pay for slower inter-node links."""
+        nodes = max(1.0, math.ceil(cfg.chips / max(self.hardware.gpus_per_node, 1)))
+        return self.hardware.link_gbs / nodes ** 0.5
+
     def _layer_time(self, cfg: ParallelConfig, tokens: int, seq: int, weights_bytes: float) -> tuple[float, float]:
         layer = self.model.layer(0)
         flops = self._attn_flops(layer, tokens, seq) + self._ffn_flops(layer, tokens)
@@ -188,7 +197,7 @@ class CostModel:
         mem_bytes = per_layer_weights / max(cfg.tp, 1) + activation_bytes * (1.0 if cfg.cp == 1 else 1.0 / cfg.cp)
         memory = mem_bytes / (self.hardware.bandwidth_gbs * 1e9 * self.collective_efficiency)
         comm_bytes = self._collective_bytes(cfg, layer, activation_bytes)
-        comm = comm_bytes / (self.hardware.link_gbs * 1e9 * self.collective_efficiency) + (self.hardware.link_latency_us * 1e-6 if comm_bytes else 0.0)
+        comm = comm_bytes / (self._link_gbs(cfg) * 1e9 * self.collective_efficiency) + (self.hardware.link_latency_us * 1e-6 if comm_bytes else 0.0)
         return max(compute, memory) + comm, memory
 
     # ---------------------------------------------------------------- feasibility
@@ -216,7 +225,7 @@ class CostModel:
             return False
         if cfg.ep > 1 and (not self.model.experts or self.model.experts % cfg.ep):
             return False
-        if self.hardware.gpus % (cfg.tp * cfg.ep * cfg.dp * cfg.cp):
+        if cfg.chips > self.max_chips:
             return False
         conc = min(self.concurrency(cfg), 256)
         if conc < 1:
@@ -253,7 +262,7 @@ class CostModel:
         return ConfigEstimate(cfg, True, util, tpm, prefill, decode, prefill, decode, conc, "ok")
 
     def _utilization(self, cfg: ParallelConfig) -> float:
-        chips = cfg.tp * cfg.ep * cfg.dp * cfg.cp
+        chips = cfg.chips
         if chips > self.max_chips:
             return 0.0
         penalty = 1.0 / (1.0 + 0.08 * math.log2(max(cfg.ep, 1)) + 0.05 * math.log2(max(cfg.tp, 1)))

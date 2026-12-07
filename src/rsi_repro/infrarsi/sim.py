@@ -38,10 +38,32 @@ class Workload:
     patches: Mapping[str, tuple[float, float]]
     conflicts: tuple[tuple[str, ...], ...] = ()
     shared_host: bool = False
+    moe: bool = False
 
     @property
     def world_size(self) -> int:
         return self.nodes * self.gpus
+
+    def legal_parallelism(self, knobs: Mapping[str, Any]) -> bool:
+        """Reject layouts that cannot be mapped onto the node's accelerators.
+
+        Megatron-style layouts require ``tp * ep * pp * dp == world_size``; this
+        simulator fixes ``pp == 1``.  Dense models have no expert dimension, so
+        ``ep`` must stay at 1.
+        """
+        tp = int(knobs.get("tp", 1))
+        ep = int(knobs.get("ep", 1))
+        if tp < 1 or ep < 1:
+            return False
+        if ep > 1 and not self.moe:
+            return False
+        if tp * ep > self.world_size:
+            return False
+        if self.world_size % tp != 0:
+            return False
+        if (self.world_size // tp) % ep != 0:
+            return False
+        return True
 
     @property
     def update_flops(self) -> float:
@@ -129,6 +151,7 @@ WORKLOADS: dict[str, Workload] = {
         conflicts=(
             ("compile=on", "liger=on", "cached_flex_attn=off"),
         ),
+        moe=True,
     ),
     "qwen3.8-27b": Workload(
         name="Qwen3.8-27B",
@@ -199,6 +222,7 @@ WORKLOADS: dict[str, Workload] = {
             "fused_ce": (math.log(1.02), -0.8),
             "cached_flex_attn": (math.log(1.01), 0.6),
         },
+        moe=True,
     ),
 }
 

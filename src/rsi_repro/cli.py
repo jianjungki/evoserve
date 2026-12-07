@@ -13,7 +13,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="reproduce both papers and write figures")
     run.add_argument("--out", default="results")
-    run.add_argument("--trials", type=int, default=16)
+    run.add_argument(
+        "--trials",
+        type=int,
+        default=20,
+        help="trial budget per InfraRSI workload; runs stop early once the incumbent stalls",
+    )
     run.add_argument("--tkcc-trials", type=int, default=40)
     args = parser.parse_args(argv)
 

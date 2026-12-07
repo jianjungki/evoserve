@@ -16,6 +16,7 @@ The honest boundary is below.
 | Failure blame attribution and bundle completion | `infrarsi/search.py` | Gemma OOM recovery through Liger-off + recompute-off + compile |
 | Trust-region escape, tabu dedup, patch stacking | `infrarsi/search.py` | deterministic seed-replay test |
 | Cross-hardware experience schema, distance, retrieval | `infrarsi/experience.py` | cold vs. cross-SKU ablation |
+| Parallel-layout legality (`tp*ep <= world_size`, EP only for MoE) | `infrarsi/sim.py`, `infrarsi/search.py` | every accepted trial is deployable |
 | Parallelism cost model (compute/memory/collective, TPM, SLA pruning) | `tkcc/cost_model.py` | TP/EP crossovers; head-divisibility and HBM pruning |
 | Tiered persistent engine, hot reload, binary/prefix caches | `tkcc/engine.py` | tier statistics; data-dependent jobs route to slow tier |
 | Parallel-agent continual loop with noise gating and repeat-to-promote | `tkcc/loop.py` | no-communication and no-tiering ablations separate |
@@ -30,6 +31,8 @@ The honest boundary is below.
 | MFU | `base_mfu × speedup` against 989.5 TFLOP/s BF16 peak | Table 4 MFU column |
 | Engine TPS | stock TPS × exp(bundle gain), capped per model class | TKCC Fig. 6 (Llama 1B) and InferenceX frontier numbers |
 | Engine latency | tier median + variance jitter + compile/reload terms | TKCC Table 1b |
+| Parallel-layout ranking | compute/memory/collective model over 1–4096 chips, cross-node link penalty | TKCC Sec. 4.3; all model×hardware pairs rank |
+| Seed experience packs | five verified observations plus 14 effect rows; warm start reads observations, prior transfer reads effects | InfraRSI Sec. 5 pack layout |
 
 The simulator is intentionally transparent: all coefficients live in
 `infrarsi/sim.py` (`WORKLOADS`) and `tkcc/loop.py` (`STOCK_TPS`, `proposal_gain`).
@@ -43,6 +46,10 @@ paper table is copied into a result.
 - Real MoE routing imbalance, MTP acceptance statistics, collective stragglers.
 - GPU-hour and dollar costs of the published campaigns.
 - The 1,212-execution historical corpus and its exact 67.0% acceptance rate.
+- The paper's exact trial budgets and stopping points; this repo uses one
+  20-trial budget for all four workloads and reports the mean of 3 seeds.
+- The paper's trials-to-90%-log-speedup table: at a 20-trial budget both cold
+  and warm arms saturate, so only final speedup is claimed as a transfer win.
 
 ## Why the numbers are still meaningful
 

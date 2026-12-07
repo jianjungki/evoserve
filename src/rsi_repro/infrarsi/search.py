@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import random
+import re
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..contracts import TaskContract
@@ -90,6 +91,8 @@ class SearchConfig:
     seed: int = 7
     allow_code: bool = True
     experience_retrieval: str = "cross_sku"  # none | all | cross_sku
+    early_stop_after: int = 0
+    """Stop after this many consecutive non-improving trials (0 disables)."""
 
 
 @dataclasses.dataclass
@@ -152,6 +155,14 @@ class CompositionalSearch:
         self.llm_prior = llm_prior
         self.rng = random.Random(self.config.seed)
         self.vocabulary = build_vocabulary(KNOB_SPACE, SAFE_PATCHES + UNSAFE_PATCHES, workload.reference)
+        self._experience = (
+            self.bank.priors(
+                self._target_env(),
+                exclude_same_task=self.config.experience_retrieval == "cross_sku",
+            )
+            if self.bank and self.config.experience_retrieval != "none"
+            else {}
+        )
         self.time_model = CholeskyTimeModel(
             self.vocabulary,
             prior_mean=self._initial_priors(),
@@ -184,9 +195,16 @@ class CompositionalSearch:
                 if value is not None:
                     priors[name] = float(value)
         if self.bank and self.config.experience_retrieval != "none":
-            for name, value in self.bank.priors(self._target_env()).items():
+            for name, value in self._experience.items():
                 if name in self.vocabulary:
                     priors.setdefault(name, 0.7 * value)
+        if self.bank and self.config.experience_retrieval == "all":
+            best = self.bank.best_observation(self._target_env())
+            if best is not None:
+                # Counterfactual: a verified run of this task is already in the bank,
+                # so its measured levers need not be rediscovered from scratch.
+                for name in changed_knobs(candidate_from(best.knobs, best.patches), self.workload.reference):
+                    priors.setdefault(name, math.log(1.08))
         if "pair:compile+cached_flex_attn" in self.vocabulary:
             priors["pair:compile+cached_flex_attn"] = math.log(1.04)
         if "pair:seq_parallel+overlap_grad" in self.vocabulary:
@@ -194,8 +212,9 @@ class CompositionalSearch:
         return priors
 
     def _target_env(self) -> Environment:
-        params = "".join(ch for ch in self.workload.model if ch.isdigit() or ch == ".").split(".")
-        bucket = params[0] if params else "9"
+        # Parse the parameter count, not the model version: "qwen3.5-9b" is 9B.
+        match = re.search(r"-(\d+(?:\.\d+)?)[bB](?:\b|-)", self.workload.model)
+        bucket = match.group(1) if match else "9"
         return Environment(
             gpu_sku=self.workload.hardware.split("x")[-1].split("-")[0].replace("H100", "H100").replace("H200", "H200"),
             node_count=self.workload.nodes,
@@ -219,7 +238,7 @@ class CompositionalSearch:
         return feats
 
     def legal(self, knobs: Mapping[str, Any]) -> bool:
-        if knobs.get("tp", 1) > 1 and 8 % int(knobs.get("tp", 1)) != 0:
+        if not self.workload.legal_parallelism(knobs):
             return False
         if knobs.get("mbs", 1) * knobs.get("tp", 1) > 8:
             return False
@@ -247,8 +266,13 @@ class CompositionalSearch:
 
     def _top_candidates(self, n: int, seed_candidate: Candidate | None = None) -> list[Candidate]:
         pool: list[Candidate] = []
-        base = seed_candidate or candidate_from(self.workload.base_config, (), "incumbent")
+        starts = self._frontier() if self.trials else []
+        if seed_candidate is not None:
+            starts.append(seed_candidate)
+        if not starts:
+            starts = [candidate_from(self.workload.base_config, (), "incumbent")]
         for _ in range(120):
+            base = self.rng.choice(starts)
             knobs = dict(base.knobs)
             flips = self.rng.choice([1, 1, 2, 2, 3])
             keys = [k for k in KNOB_SPACE if k in knobs]
@@ -277,6 +301,8 @@ class CompositionalSearch:
 
     # ---------------------------------------------------------------- trial
     def evaluate(self, candidate: Candidate, phase: str, tamper: str | None = None, steps: int | None = None) -> TrialRecord:
+        if not self.legal(candidate.knobs):
+            raise ValueError(f"illegal parallelism for {self.workload.name}: {dict(candidate.knobs)}")
         self.visited.add(candidate.signature)
         result = self.sim.run(candidate, steps=steps, attempt=len(self.trials), tamper=tamper)
         verification = self.verifier.verify(result.receipt)
@@ -341,9 +367,13 @@ class CompositionalSearch:
         self._repair_conflicts()
 
         stall = 0
+        stop_stall = 0
         while len(self.trials) < self.config.budget_trials and self.gpu_hours < self.config.budgets_gpu_hours:
             before = self._best.verified_speedup if self._best else 1.0
             incumbent = self._best.candidate if self._best else candidate_from(self.workload.base_config, (), "incumbent")
+            if stop_stall >= self.config.early_stop_after > 0:
+                self.notes.append(f"early stop after {stop_stall} non-improving trials")
+                break
             proposals = self._top_candidates(1, incumbent)
             if proposals:
                 greedy = self._best_feature_move(incumbent)
@@ -370,7 +400,9 @@ class CompositionalSearch:
                     candidate = self.random_candidate()
                 record = self.evaluate(candidate, phase)
                 after = self._best.verified_speedup if self._best else 1.0
-                stall = 0 if after > before * (1 + 2 * self.verifier.promote_margin()) else stall + 1
+                improved = after > before * (1 + 2 * self.verifier.promote_margin())
+                stall = 0 if improved else stall + 1
+                stop_stall = 0 if improved else stop_stall + 1
             else:
                 break
 
@@ -405,7 +437,8 @@ class CompositionalSearch:
                 knobs, patches = warm
                 merged = dict(self.workload.base_config)
                 merged.update({k: v for k, v in knobs.items() if k in merged})
-                starts.append(candidate_from(merged, patches, "warm-start"))
+                if self.legal(merged):
+                    starts.append(candidate_from(merged, patches, "warm-start"))
         best_scored = self._top_candidates(1)[0]
         starts.append(best_scored)
         starts.append(self.random_candidate())
@@ -421,7 +454,7 @@ class CompositionalSearch:
         candidates = set(self.big_knobs)
         if self.bank:
             # Cross-SKU evidence can promote a lever our factory prior under-rates.
-            for name, value in self.bank.priors(self._target_env()).items():
+            for name, value in self._experience.items():
                 if name in self.vocabulary and value > 0.05:
                     candidates.add(name)
         for label in candidates:
@@ -431,7 +464,7 @@ class CompositionalSearch:
             if mean + 2 * sd > gate and sd > 0.04:
                 ranked.append((mean + 2 * sd, label))
         if self.bank:
-            for label, value in self.bank.priors(self._target_env()).items():
+            for label, value in self._experience.items():
                 if label in candidates and value > gate:
                     ranked.append((value + 0.15, label))
         ranked.sort(reverse=True)
@@ -442,6 +475,8 @@ class CompositionalSearch:
                 continue
             knobs = dict(self.workload.base_config)
             knobs[key] = _coerce(value, self.workload.base_config[key])
+            if not self.legal(knobs):
+                continue
             candidate = candidate_from(knobs, (), f"contrarian:{label}")
             if self._novel(candidate):
                 record = self.evaluate(candidate, "contrarian")
@@ -475,7 +510,7 @@ class CompositionalSearch:
             if covered < shortfall * 0.9:
                 continue
             completed = candidate_from(knobs, candidate.patches, "bundle-complete")
-            if self._novel(completed):
+            if self.legal(knobs) and self._novel(completed):
                 record = self.evaluate(completed, "bundle-complete")
                 if record.accepted:
                     self.notes.append(f"bundle completion covered {covered:.1f} GiB shortfall")
@@ -520,7 +555,7 @@ class CompositionalSearch:
                     patches.append(patch)
                     covered -= pgib
             candidate = candidate_from(knobs, tuple(sorted(patches)), f"high-upside:{label}")
-            if self._novel(candidate):
+            if self.legal(knobs) and self._novel(candidate):
                 record = self.evaluate(candidate, "bundle-complete")
                 if record.accepted and record.verified_speedup > 1.05:
                     self.notes.append(
@@ -567,7 +602,7 @@ class CompositionalSearch:
                     if len(patches) < self.config.max_patch_stack:
                         patches.append(patch)
                 candidate = candidate_from(knobs, tuple(sorted(patches)), f"frontier-bundle:{label}")
-                if candidate.signature in seen or not self._novel(candidate):
+                if not self.legal(knobs) or candidate.signature in seen or not self._novel(candidate):
                     continue
                 seen.add(candidate.signature)
                 record = self.evaluate(candidate, "frontier-bundle")
@@ -603,7 +638,7 @@ class CompositionalSearch:
                     if key in knobs:
                         knobs[key] = _coerce(value, knobs[key])
             candidate = candidate_from(knobs, tuple(patches), "conflict-repair")
-            if self._novel(candidate):
+            if self.legal(knobs) and self._novel(candidate):
                 record = self.evaluate(candidate, "conflict-repair")
                 if record.accepted:
                     self.notes.append(f"conflict repair {rule} -> {record.verified_speedup:.2f}x")
@@ -645,10 +680,13 @@ class CompositionalSearch:
 
     def _escape(self, incumbent: Candidate) -> Candidate:
         key_big = [k for k in KNOB_SPACE if k in incumbent.knobs]
-        knobs = dict(incumbent.knobs)
-        for key in self.rng.sample(key_big, min(3, len(key_big))):
-            knobs[key] = self.rng.choice(list(KNOB_SPACE[key]))
-        return candidate_from(knobs, incumbent.patches, "trust-region-escape")
+        for _ in range(64):
+            knobs = dict(incumbent.knobs)
+            for key in self.rng.sample(key_big, min(3, len(key_big))):
+                knobs[key] = self.rng.choice(list(KNOB_SPACE[key]))
+            if self.legal(knobs):
+                return candidate_from(knobs, incumbent.patches, "trust-region-escape")
+        return self.random_candidate()
 
     def _promote(self) -> tuple[bool, float]:
         if not self._best:

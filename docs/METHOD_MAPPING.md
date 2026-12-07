@@ -26,6 +26,8 @@ Every mechanism the two papers credit for their results, and where it lives.
 | §5 | Environment / Observation / Effect schema | `infrarsi/experience.py` |
 | §5.2 | Environment distance and coverage grading | `Environment.distance`, `ExperienceBank.retrieve` |
 | §5.3 | Warm start + prior seeding from experience | `ExperienceBank.best_knobs`, `_initial_priors` |
+| §5.3 | Distance-weighted priors with sign-flip discount | `ExperienceBank._weighted_effect` |
+| §5.3 | Pack = verified observation + effect row; `all` vs. cross-SKU retrieval | `seed_bank_from_table`, `best_observation` |
 | Table 3 | Cross-SKU sign flips | `seed_bank_from_table` |
 
 ## TKCC (arXiv:2611.14681)
@@ -42,6 +44,7 @@ Every mechanism the two papers credit for their results, and where it lives.
 | §4.2 | Prefill/decode split and measured-layer tuning | `TierSpec.variance`, `TIERS` layer counts |
 | §4.3 | Search space EP/TP/DP/CP | `CostModel.candidates` |
 | §4.3 | Prune by weights, divisibility, TTFT/TPS SLA | `CostModel.passes` |
+| §4.3 | Multi-node layouts up to 4096 chips, cross-node link penalty | `CostModel.candidates`, `_link_gbs` |
 | §4.3 | Tiered hardware/software performance estimates | `measured_efficiency`, `collective_efficiency` |
 | §4.3 | `T_pass = Σ max(T_compute, D/BW) + T_comm` | `CostModel._layer_time` |
 | §4.3 | `TPM = 60(ISL+OSL)/(τ_P+τ_D)` | `CostModel.estimate` |

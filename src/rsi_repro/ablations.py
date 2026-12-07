@@ -53,9 +53,20 @@ def transfer_ablation(trials: int = 14) -> dict[str, Any]:
     ):
         result = run_campaign(wl, contract, config=cfg, bank=use_bank)
         peak = max(t.verified_speedup for t in result.trials)
-        threshold = math.log(peak) * 0.9
-        hit = next((i + 1 for i, t in enumerate(result.trials) if math.log(max(t.verified_speedup, 1e-9)) >= threshold), None)
-        arms[name] = {"speedup": result.speedup, "trial_to_90pct": hit, "gpu_hours": result.gpu_hours}
+        # Table 5 measures trials to 90% of the peak *log*-speedup. With a small
+        # budget a single lucky trial can also make the cold arm look fastest,
+        # so this diagnostic is reported alongside, not instead of, final speedup.
+        threshold = 0.9 * math.log(peak)
+        hit = next(
+            (i + 1 for i, t in enumerate(result.trials) if math.log(max(t.verified_speedup, 1e-9)) >= threshold),
+            None,
+        )
+        arms[name] = {
+            "speedup": result.speedup,
+            "trial_to_90pct": hit,
+            "gpu_hours": result.gpu_hours,
+            "accepted_trials": sum(t.accepted for t in result.trials),
+        }
     return {"paper_table": "InfraRSI Table 5", "arms": arms}
 
 

@@ -16,15 +16,15 @@ training-infrastructure work, run through one shared **verified-search** harness
 
 ## Results
 
-Reproduced on 2026-12-07, 3 seeds per workload, 16 trials per run:
+Reproduced on 2026-12-07, 3 seeds per workload, up to 20 trials per run:
 
 | Workload | Hardware | Paper | Reproduced | Paper MFU → | Reproduced MFU |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| Qwen3.5-9B | 8×H100 | 1.73× | **1.90×** | 25.3% → 43.8% | 25.3% → 48.3% |
-| Gemma-4-26B-A4B MoE | 8×H200 | 2.75× | **2.91×** | 6.4% → 17.6% | 6.4% → 18.8% |
-| Qwen3.8-27B | 8×H200 | 1.55× | **1.45×** | 29.3% → 45.4% | 29.3% → 44.0% |
-| Qwen3.5-35B-A3B MoE | 16×H100, 2 nodes | 1.51× | **1.50×** | 8.7% → 13.2% | 8.7% → 13.4% |
-| **Geomean / mean MFU** | | **1.83×** | **1.86×** | **17.4% → 30.0%** | **17.4% → 31.1%** |
+| Qwen3.5-9B | 8×H100 | 1.73× | **1.92×** | 25.3% → 43.8% | 25.3% → 48.6% |
+| Gemma-4-26B-A4B MoE | 8×H200 | 2.75× | **2.67×** | 6.4% → 17.6% | 6.4% → 17.1% |
+| Qwen3.8-27B | 8×H200 | 1.55× | **1.60×** | 29.3% → 45.4% | 29.3% → 46.8% |
+| Qwen3.5-35B-A3B MoE | 16×H100, 2 nodes | 1.51× | **1.47×** | 8.7% → 13.2% | 8.7% → 12.8% |
+| **Geomean / mean MFU** | | **1.83×** | **1.86×** | **17.4% → 30.0%** | **17.4% → 31.3%** |
 
 ![InfraRSI speedup and MFU](results/infrarsi_speedup_mfu.png)
 
@@ -47,8 +47,8 @@ TKCC solver, 40 candidates per configuration:
 python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
-pytest -q                 # 25 tests: verifier, models, cost model, engine, search
-rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
+pytest -q                 # 28 tests: verifier, models, cost model, engine, search
+rsi-repro run             # ~5 min CPU; writes results/*.json and results/*.png
 ```
 
 Single experiments:
@@ -61,7 +61,7 @@ from rsi_repro.infrarsi.sim import WORKLOADS
 wl = WORKLOADS["gemma-4-26b-a4b"]
 contract = TaskContract("demo", wl.name, wl.model, wl.hardware, wl.nodes, wl.gpus,
                         1_048_576, 4096, ("bf16",), 0.03, (11, 30), wl.memory_cap_gib)
-result = run_campaign(wl, contract, config=SearchConfig(budget_trials=16, seed=7))
+result = run_campaign(wl, contract, config=SearchConfig(budget_trials=20, seed=7))
 print(result.speedup, result.mfu_to, result.best.candidate)
 ```
 
@@ -92,7 +92,10 @@ src/rsi_repro/
 ## What the verifier enforces
 
 Every candidate returns a signed receipt; acceptance is deterministic and
-stops at the first failed layer:
+stops at the first failed layer. The search also rejects layouts that cannot
+map onto the allocated accelerators (`tp * ep <= world_size`,
+`world_size % tp == 0`, and `ep == 1` for dense models), so every reported
+candidate is deployable:
 
 1. **Execution** — completes every requested update, finite/changing loss, no
    OOM/NCCL/traceback, peak reserved memory under the card cap.
@@ -111,11 +114,11 @@ deferred optimizer updates, frozen/NaN loss, and unauthorized low precision.
 
 | Ablation | Observation |
 | :--- | :--- |
-| Loss tolerance `0.10% / 3% / 50%` | Strict tolerance drops valid trials to 4/16 and final speedup to 1.20×; 3% and 50% reach 1.89× (Table 6B trend). |
-| Cold vs. cross-SKU experience | Cross-SKU reaches 90% of peak at trial 6 vs. trial 8 cold, 1.82× → 1.86× (Table 5 direction). |
+| Loss tolerance `0.10% / 3% / 50%` | Strict tolerance drops valid trials to 6/20 and final speedup to 1.53×; 3% and 50% reach 1.91× (Table 6B trend). |
+| Cold vs. all vs. cross-SKU experience | 1.79× → 1.89× → 1.98×. The trials-to-90% statistic saturates at this short budget and is not claimed as a win. |
 | Verifier audit | Benign accepted; timer-shift → L5, deferred update → L3, frozen/NaN loss → L1 (Table 6A direction). |
 | TKCC tiers | Removing tiering (full engine restart per measurement) cuts the 40-candidate budget to 12 and speedup to 1.22×. |
-| TKCC communication | No shared landmarks: 2.15× vs. 2.37×, 3 accepted candidates vs. 9 (paper: 4.7× slower). |
+| TKCC communication | No shared landmarks: 2.15× vs. 2.37×; single-agent and pass-one-strategy match the no-communication arm. |
 
 ## Paper-to-code map
 

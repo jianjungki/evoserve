@@ -44,6 +44,7 @@ def run_infrarsi(
     trials: int = 16,
     seeds: Iterable[int] = (7, 11, 23),
     retrieval: str = "cross_sku",
+    early_stop_after: int = 0,
 ) -> dict[str, Any]:
     bank = seed_bank_from_table()
     per_workload: dict[str, Any] = {}
@@ -51,7 +52,13 @@ def run_infrarsi(
         contract = contract_for(workload)
         runs = []
         for seed in seeds:
-            config = SearchConfig(budget_trials=trials, budgets_gpu_hours=12.0, seed=seed, experience_retrieval=retrieval)
+            config = SearchConfig(
+                budget_trials=trials,
+                budgets_gpu_hours=12.0,
+                seed=seed,
+                experience_retrieval=retrieval,
+                early_stop_after=early_stop_after,
+            )
             result = run_campaign(workload, contract, seed=seed, config=config, bank=bank)
             runs.append(result.to_dict())
         speedups = [r["speedup"] for r in runs]
@@ -65,7 +72,7 @@ def run_infrarsi(
             "best": max(runs, key=lambda r: r["speedup"]),
         }
     geomean = math.exp(statistics.fmean(math.log(v["speedup_mean"]) for v in per_workload.values()))
-    mean_mfu = statistics.fmean(v["best"]["mfu_to"] for v in per_workload.values())
+    mean_mfu = statistics.fmean(run["mfu_to"] for v in per_workload.values() for run in v["runs"])
     return {
         "paper": "InfraRSI arXiv:2611.11558",
         "trials": trials,
@@ -129,10 +136,13 @@ def _plot_infrarsi(payload: dict[str, Any], out_dir: Path) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
     keys = list(payload["workloads"])
     names = [payload["workloads"][k]["name"] for k in keys]
-    vals = [payload["workloads"][k]["best"]["speedup"] for k in keys]
-    mfus = [payload["workloads"][k]["best"]["mfu_to"] for k in keys]
+    vals = [payload["workloads"][k]["speedup_mean"] for k in keys]
+    errs = [payload["workloads"][k]["speedup_sd"] for k in keys]
+    mfus = [
+        statistics.fmean(run["mfu_to"] for run in payload["workloads"][k]["runs"]) for k in keys
+    ]
     ax = axes[0]
-    bars = ax.bar(range(len(keys)), vals, color="#2f6fdd")
+    bars = ax.bar(range(len(keys)), vals, yerr=errs, capsize=3, color="#2f6fdd")
     ax.set_xticks(range(len(keys)), [n.replace(" MoE", "\nMoE") for n in names], fontsize=8)
     ax.set_ylabel("Speedup vs. reference (x)")
     ax.axhline(payload["geomean_speedup"], ls="--", color="#c33", label=f"geomean {payload['geomean_speedup']:.2f}x")
@@ -155,13 +165,17 @@ def _plot_infrarsi(payload: dict[str, Any], out_dir: Path) -> None:
 
     fig, ax = plt.subplots(figsize=(7.5, 4.4))
     for key in keys:
-        run = payload["workloads"][key]["best"]
-        steps = range(1, len(run["trials"]) + 1)
+        runs = payload["workloads"][key]["runs"]
+        length = max(len(run["trials"]) for run in runs)
         curve = []
-        best = 1.0
-        for t in run["trials"]:
-            best = max(best, t["verified_speedup"])
-            curve.append(best)
+        for i in range(length):
+            curve.append(
+                statistics.fmean(
+                    max((t["verified_speedup"] for t in run["trials"][: i + 1]), default=1.0)
+                    for run in runs
+                )
+            )
+        steps = range(1, length + 1)
         ax.plot(steps, curve, marker="o", ms=3, label=payload["workloads"][key]["name"])
     ax.axhline(1.83, ls="--", color="#333", lw=1, label="paper geomean 1.83x")
     ax.set_xlabel("Trial")
@@ -216,7 +230,7 @@ def _plot_tkcc(payload: dict[str, Any], out_dir: Path) -> None:
 def run_all(out_dir: str | Path | None = None, *, trials: int = 16, tkcc_trials: int = 40) -> dict[str, Any]:
     out = Path(out_dir) if out_dir else DEFAULT_RESULTS
     out.mkdir(parents=True, exist_ok=True)
-    infrarsi = run_infrarsi(trials=trials)
+    infrarsi = run_infrarsi(trials=trials, early_stop_after=trials)
     tkcc = run_tkcc_suite(trials=tkcc_trials)
     cost = run_cost_model_study()
     (out / "infrarsi.json").write_text(json.dumps(infrarsi, indent=2), encoding="utf-8")
@@ -254,11 +268,22 @@ def _plot_summary(infrarsi: dict[str, Any], tkcc: dict[str, Any], out_dir: Path)
 
     ax = fig.add_subplot(gs[0, 2])
     base = [infrarsi["workloads"][k]["baseline_mfu"] for k in keys]
-    got = [infrarsi["workloads"][k]["best"]["mfu_to"] for k in keys]
+    got = [
+        statistics.fmean(run["mfu_to"] for run in infrarsi["workloads"][k]["runs"])
+        for k in keys
+    ]
     ax.plot([0, 50], [0, 50], ls=":", color="#999", lw=1)
     ax.scatter(base, got, s=36, color="#2f6fdd", zorder=3)
-    for b, g in zip(base, got):
-        ax.annotate(f"{b:.0f}→{g:.0f}", (b, g), textcoords="offset points", xytext=(5, -8), fontsize=7)
+    offsets = [(12, -6), (12, -20), (-64, 4), (-58, 10)]
+    for (b, g, name), (dx, dy) in zip(zip(base, got, names), offsets):
+        short = name.split(chr(10))[0].split("-")[0]
+        ax.annotate(
+            f"{short} {b:.0f}→{g:.0f}",
+            (b, g),
+            textcoords="offset points",
+            xytext=(dx, dy),
+            fontsize=7,
+        )
     ax.set_xlabel("baseline MFU (%)")
     ax.set_ylabel("optimized MFU (%)")
     ax.set_title("MFU lift")
@@ -286,7 +311,9 @@ def _plot_summary(infrarsi: dict[str, Any], tkcc: dict[str, Any], out_dir: Path)
         except (KeyError, ValueError, TypeError):
             pass
     ax.bar(labels, values, color=["#bbb", "#9ab", "#2f6fdd"])
-    ax.set_ylim(1.6, 1.95)
+    ax.set_ylim(1.0, max(values) * 1.12)
+    for i, v in enumerate(values):
+        ax.text(i, v + 0.01, f"{v:.2f}x", ha="center", fontsize=8)
     ax.set_title("Experience transfer")
     ax.set_ylabel("final speedup (x)")
 
@@ -302,6 +329,7 @@ def _plot_summary(infrarsi: dict[str, Any], tkcc: dict[str, Any], out_dir: Path)
         except (KeyError, ValueError, TypeError):
             pass
     ax.bar(layers, counts, color="#444")
+    ax.tick_params(axis="x", labelsize=7)
     ax.set_title("Hacks caught by layer")
     ax.set_ylabel("cases")
     fig.suptitle("Verified-search reproduction: InfraRSI (2611.11558) + TKCC (2611.14681)", fontsize=12)

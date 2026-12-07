@@ -1,4 +1,4 @@
-from rsi_repro.tkcc.cost_model import B200, H100, MODELS, CostModel, ParallelConfig, TrainingShape
+from rsi_repro.tkcc.cost_model import B200, GB300, H100, MODELS, CostModel, ParallelConfig, TrainingShape
 
 
 def test_weights_are_sane():
@@ -30,4 +30,13 @@ def test_more_parallelism_is_not_always_better():
     tp8 = cost.estimate(ParallelConfig(tp=8, ep=1, dp=1, cp=1))
     assert tp1.feasible and tp8.feasible
     assert tp1.tpm != tp8.tpm
+
+
+def test_large_models_rank_on_single_and_multi_node_layouts():
+    """355B/1T models must be placeable; layout is not limited to one node."""
+    for hardware in (B200, GB300):
+        cost = CostModel(MODELS["kimi-k3"], hardware, TrainingShape(1, 8192, 512))
+        ranked = cost.rank(5)
+        assert ranked, hardware.name
+        assert all(item.feasible for item in ranked)
 

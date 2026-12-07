@@ -5,7 +5,7 @@
     {
       "model": "Llama-3.2-1B",
       "hardware": "H100",
-      "config": "TP8EP1DP1CP1",
+      "config": "TP16EP1DP1CP1",
       "stock_tps": 700.0,
       "best_tps": 1225.0,
       "speedup": 1.75,
@@ -26,14 +26,14 @@
         }
       },
       "cost_model": {
-        "config": "TP8EP1DP1CP1",
+        "config": "TP16EP1DP1CP1",
         "feasible": true,
-        "util_score": 6.9565217391304355,
-        "tpm": 626318218.587184,
-        "prefill_s": 0.1482773891191864,
-        "decode_s": 385252.69243434095,
-        "ttft_s": 0.1482773891191864,
-        "decode_tps": 385252.69243434095,
+        "util_score": 13.333333333333334,
+        "tpm": 1102892212.1188846,
+        "prefill_s": 0.0755986260706663,
+        "decode_s": 663616.7600831223,
+        "ttft_s": 0.0755986260706663,
+        "decode_tps": 663616.7600831223,
         "concurrency": 256,
         "reason": "ok"
       },
@@ -484,7 +484,7 @@
     {
       "model": "Llama-3.2-1B",
       "hardware": "B200",
-      "config": "TP8EP1DP1CP1",
+      "config": "TP16EP1DP1CP1",
       "stock_tps": 1250.0,
       "best_tps": 2187.5,
       "speedup": 1.75,
@@ -505,14 +505,14 @@
         }
       },
       "cost_model": {
-        "config": "TP8EP1DP1CP1",
+        "config": "TP16EP1DP1CP1",
         "feasible": true,
-        "util_score": 6.9565217391304355,
-        "tpm": 1231034776.8695972,
-        "prefill_s": 0.06567344149888678,
-        "decode_s": 736442.8171650671,
-        "ttft_s": 0.06567344149888678,
-        "decode_tps": 736442.8171650671,
+        "util_score": 13.333333333333334,
+        "tpm": 1969463719.286971,
+        "prefill_s": 0.033590686504979934,
+        "decode_s": 1139975.9062170165,
+        "ttft_s": 0.033590686504979934,
+        "decode_tps": 1139975.9062170165,
         "concurrency": 256,
         "reason": "ok"
       },
@@ -963,7 +963,7 @@
     {
       "model": "MiniMax M3.1 Flash",
       "hardware": "B200",
-      "config": "TP8EP1DP1CP1",
+      "config": "TP16EP1DP1CP1",
       "stock_tps": 560.0,
       "best_tps": 1212.4416900010556,
       "speedup": 2.1650744464304563,
@@ -984,14 +984,14 @@
         }
       },
       "cost_model": {
-        "config": "TP8EP1DP1CP1",
+        "config": "TP16EP1DP1CP1",
         "feasible": true,
-        "util_score": 6.9565217391304355,
-        "tpm": 10660238.875887534,
-        "prefill_s": 1.104105744375873,
-        "decode_s": 23678.80162261525,
-        "ttft_s": 1.104105744375873,
-        "decode_tps": 23678.80162261525,
+        "util_score": 13.333333333333334,
+        "tpm": 20548046.781375423,
+        "prefill_s": 0.5601749869377227,
+        "decode_s": 45441.99911017339,
+        "ttft_s": 0.5601749869377227,
+        "decode_tps": 45441.99911017339,
         "concurrency": 256,
         "reason": "ok"
       },
@@ -1442,7 +1442,7 @@
     {
       "model": "DeepSeek v4.1 Flash",
       "hardware": "GB300",
-      "config": "TP8EP1DP1CP1",
+      "config": "TP16EP1DP1CP1",
       "stock_tps": 610.0,
       "best_tps": 1320.6954123225782,
       "speedup": 2.1650744464304563,
@@ -1462,7 +1462,18 @@
           "crashes": 0
         }
       },
-      "cost_model": {},
+      "cost_model": {
+        "config": "TP16EP1DP1CP1",
+        "feasible": true,
+        "util_score": 13.333333333333334,
+        "tpm": 15856903.182770243,
+        "prefill_s": 0.9141573034430983,
+        "decode_s": 36927.48270992798,
+        "ttft_s": 0.9141573034430983,
+        "decode_tps": 36927.48270992798,
+        "concurrency": 256,
+        "reason": "ok"
+      },
       "notes": [],
       "steps": [
         {
@@ -1910,7 +1921,7 @@
     {
       "model": "GLM 5.3",
       "hardware": "B200",
-      "config": "TP4EP1DP1CP2",
+      "config": "TP16EP1DP1CP1",
       "stock_tps": 520.0,
       "best_tps": 1160.5266586328903,
       "speedup": 2.2317820358324814,
@@ -1931,15 +1942,15 @@
         }
       },
       "cost_model": {
-        "config": "TP4EP1DP1CP2",
+        "config": "TP16EP1DP1CP1",
         "feasible": true,
-        "util_score": 7.2727272727272725,
-        "tpm": 245928.7272859365,
-        "prefill_s": 0.4546776826880001,
-        "decode_s": 247.73705682563875,
-        "ttft_s": 0.4546776826880001,
-        "decode_tps": 247.73705682563875,
-        "concurrency": 8,
+        "util_score": 13.333333333333334,
+        "tpm": 25595276.384059083,
+        "prefill_s": 0.7739809058971008,
+        "decode_s": 29458.467219496863,
+        "ttft_s": 0.7739809058971008,
+        "decode_tps": 29458.467219496863,
+        "concurrency": 256,
         "reason": "ok"
       },
       "notes": [],
@@ -2389,7 +2400,7 @@
     {
       "model": "Kimi K3",
       "hardware": "B200",
-      "config": "TP8EP1DP1CP1",
+      "config": "TP8EP32DP1CP1",
       "stock_tps": 300.0,
       "best_tps": 669.5346107497444,
       "speedup": 2.2317820358324814,
@@ -2409,7 +2420,18 @@
           "crashes": 0
         }
       },
-      "cost_model": {},
+      "cost_model": {
+        "config": "TP8EP32DP1CP1",
+        "feasible": true,
+        "util_score": 165.16129032258067,
+        "tpm": 5420578.332719298,
+        "prefill_s": 0.5698458213987991,
+        "decode_s": 5439.9794226917265,
+        "ttft_s": 0.5698458213987991,
+        "decode_tps": 5439.9794226917265,
+        "concurrency": 256,
+        "reason": "ok"
+      },
       "notes": [],
       "steps": [
         {
