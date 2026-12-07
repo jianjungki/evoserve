@@ -90,3 +90,10 @@ by `TrainingSim.run()` (`per_step`, `invariants`, `memory`, `events`,
 `step_time`), leaving `Verifier`, `CompositionalSearch`, and the TKCC loop
 unchanged. If InferRSI code is reused, preserve its Apache-2.0 `LICENSE` and
 `NOTICE` obligations.
+
+That adapter now exists for inference serving: `rsi-repro rsi` consumes
+InferRSI-style external proposals and runs them through a real vLLM server,
+while using InfraRSI's Cholesky/experience mechanisms and TKCC's layout ranking.
+It is an integration at the **boundary**, not a copy of InferRSI's code or a
+claim that InferRSI implements these papers. See
+[RSI_INTEGRATION.md](RSI_INTEGRATION.md).

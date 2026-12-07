@@ -17,7 +17,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
-llm = ["openai>=1.30"]
 
 [project.scripts]
 rsi-repro = "rsi_repro.cli:main"

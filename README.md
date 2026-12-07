@@ -53,7 +53,7 @@ pip install -e ".[dev]"
 # If your mirror cannot resolve setuptools during the build, use:
 # pip install --no-build-isolation -e ".[dev]"
 
-pytest -q                 # 38 tests: verifier, models, cost model, engine, search, vLLM backend
+pytest -q                 # 47 tests: verifier, models, cost model, engine, search, vLLM backend, RSI integration
 rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
 ```
 
@@ -81,6 +81,47 @@ rsi-repro serve --model Qwen/Qwen3-8B \
 See [docs/VLLM_BACKEND.md](docs/VLLM_BACKEND.md) for the engine choice, the Omni
 guardrail, and the honest boundary (this machine has no GPU; the real path is
 validated on CPU with an explicitly rejected stub).
+
+## Unified RSI campaign
+
+`rsi-repro rsi` combines the three sources in one measured loop:
+
+- **InferRSI** supplies the external-agent proposal boundary, frozen baseline,
+  signed receipts, and an independent fresh-process final retest.
+- **InfraRSI** supplies the Cholesky time surrogate, experience bank, multi-start
+  initialization, and noise-gated promotion.
+- **TKCC** supplies the parallel-layout/TPM ranking used to seed legal vLLM
+  configurations.
+
+```bash
+# 1. Capture a signed baseline on the GPU host.
+python -m rsi_repro.serving.baseline \
+  --model Qwen/Qwen3-8B \
+  --num-prompts 128 --input-len 1024 --output-len 128 \
+  --out results/serving/baseline.json
+
+# 2. Let an external agent write proposals (or use --proposal-command).
+# proposals.json: [{"id":"prefix-cache","knobs":{"enable_prefix_caching":true}}]
+
+# 3. Run the combined campaign.
+rsi-repro rsi \
+  --model Qwen/Qwen3-8B \
+  --baseline results/serving/baseline.json \
+  --proposals proposals.json \
+  --builtin-model llama-1b --gpus 8 --hardware H100 \
+  --repeats 2 --final-repeats 2 \
+  --experience results/serving/experience.json \
+  --out results/serving/rsi-001
+```
+
+Without `--model-spec-json` or `--builtin-model`, TKCC seeds are skipped and
+only agent/exploration candidates run.  A candidate is promoted only if its
+search median clears the noise gate **and** a separate final retest repeats the
+gain.  Mock runs are recorded with `promotion_authorized: false` and can never
+promote.
+
+See [docs/RSI_INTEGRATION.md](docs/RSI_INTEGRATION.md) for the exact mechanism
+mapping and the honest limits.
 
 Single experiments:
 

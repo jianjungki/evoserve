@@ -59,3 +59,24 @@ afford per hour, and what do you learn from each one?** InfraRSI answers it for
 training (expensive multi-GPU steps, wide noise, memory cliffs); TKCC answers it
 for inference (many cheap candidates, high variance, engine start-up). This repo
 keeps one contract/verifier for both so their trust assumptions are identical.
+
+## Unified serving integration
+
+`rsi-repro rsi` combines InferRSI's engineering boundary with the two papers'
+search mechanisms on a real vLLM server:
+
+| Source mechanism | Real-serving status | Code |
+| :--- | :--- | :--- |
+| Agent proposal boundary | real, file/command-based | `serving/proposals.py` |
+| Frozen baseline + signed receipts | real | `serving/rsi.py`, `contracts.py` |
+| Independent final retest | real, fresh process | `serving/rsi.py` |
+| Multi-start initialization | real, TKCC + agent + exploration seeds | `serving/rsi.py:build_candidates` |
+| Cholesky time surrogate | real updates from measured TPOT | `infrarsi/models.py` |
+| Experience observation bank | real updates; cross-hardware transfer only when seeded | `infrarsi/experience.py` |
+| Noise-gated promotion | real, repeat median | `serving/verify.py` |
+| TKCC TPM layout ranking | real ranking, then real vLLM measurement | `tkcc/cost_model.py` |
+| TKCC hot reload | **not claimed**; launch changes use a fresh process | `VLLMBackend.run_repeated` |
+| Tobit memory update | **not wired**; needs a real GPU memory probe | `infrarsi/models.py` |
+
+See [RSI_INTEGRATION.md](RSI_INTEGRATION.md) for the exact CLI and evidence
+schema.

@@ -41,6 +41,39 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--launcher", default="vllm", help="vllm executable, 'omni', or 'mock'")
     serve.add_argument("--out", default="results/serving")
     serve.add_argument("--key", default=".rsi-harness-key", help="persistent HMAC key shared by baseline and candidates")
+
+    rsi = sub.add_parser(
+        "rsi",
+        help="InferRSI proposals + InfraRSI learning + TKCC layouts on real vLLM",
+    )
+    rsi.add_argument("--model", required=True)
+    rsi.add_argument("--baseline", required=True, help="signed baseline receipt JSON")
+    rsi.add_argument("--proposals", type=Path, help="JSON list of external agent proposals")
+    rsi.add_argument(
+        "--proposal-command",
+        help="external agent command; receives --context PATH and prints proposal JSON",
+    )
+    rsi.add_argument("--model-spec-json", type=Path, help="explicit ModelSpec JSON for TKCC seeds")
+    rsi.add_argument(
+        "--builtin-model",
+        choices=["llama-1b", "glm-5.3", "kimi-k3", "m3.1-flash", "deepseek-v4.1-flash"],
+        help="use a paper ModelSpec instead of --model-spec-json",
+    )
+    rsi.add_argument("--gpus", type=int, default=8)
+    rsi.add_argument("--hardware", choices=["H100", "B200", "GB300"], default="H100")
+    rsi.add_argument("--num-prompts", type=int, default=128)
+    rsi.add_argument("--input-len", type=int, default=1024)
+    rsi.add_argument("--output-len", type=int, default=128)
+    rsi.add_argument("--repeats", type=int, default=2)
+    rsi.add_argument("--final-repeats", type=int, default=2)
+    rsi.add_argument("--max-failure-rate", type=float, default=0.0)
+    rsi.add_argument("--min-relative-gain", type=float, default=0.02)
+    rsi.add_argument("--max-ttft-regression", type=float, default=0.20)
+    rsi.add_argument("--max-candidates", type=int, default=8)
+    rsi.add_argument("--launcher", default="vllm", help="vllm executable or 'mock'")
+    rsi.add_argument("--out", default="results/rsi")
+    rsi.add_argument("--experience", type=Path, help="persistent ExperienceBank JSON")
+    rsi.add_argument("--key", default=".rsi-harness-key")
     args = parser.parse_args(argv)
 
     if args.command == "run":
@@ -79,6 +112,71 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "model": payload["model"],
                     "winner": None if payload["winner"] is None else payload["winner"]["knobs"],
+                    "out": payload["out"],
+                },
+                indent=2,
+            )
+        )
+        return 0
+    if args.command == "rsi":
+        from .serving.model_spec import ModelSpecError, builtin_model_spec, load_model_spec
+        from .serving.proposals import ProposalError, load_proposals, run_proposal_command
+        from .serving.rsi import RSICampaignError, config_from_cli, run_rsi_campaign
+        from .serving.vllm import load_signer
+
+        try:
+            proposals = load_proposals(args.proposals) if args.proposals else []
+            if args.proposal_command:
+                proposals.extend(
+                    run_proposal_command(
+                        args.proposal_command,
+                        {
+                            "model": args.model,
+                            "baseline": str(args.baseline),
+                            "num_prompts": args.num_prompts,
+                            "input_len": args.input_len,
+                            "output_len": args.output_len,
+                        },
+                    )
+                )
+            if args.model_spec_json and args.builtin_model:
+                parser.error("use either --model-spec-json or --builtin-model, not both")
+            spec = None
+            if args.model_spec_json:
+                spec = load_model_spec(args.model_spec_json)
+            elif args.builtin_model:
+                spec = builtin_model_spec(args.builtin_model)
+            config = config_from_cli(
+                model=args.model,
+                baseline_path=args.baseline,
+                proposals=proposals,
+                model_spec=spec,
+                gpus=args.gpus,
+                hardware=args.hardware,
+                num_prompts=args.num_prompts,
+                input_len=args.input_len,
+                output_len=args.output_len,
+                repeats=args.repeats,
+                final_repeats=args.final_repeats,
+                max_failure_rate=args.max_failure_rate,
+                min_relative_gain=args.min_relative_gain,
+                max_ttft_regression=args.max_ttft_regression,
+                max_candidates=args.max_candidates,
+                launcher=args.launcher,
+                out=args.out,
+                experience=args.experience,
+            )
+            payload = run_rsi_campaign(config, signer=load_signer(args.key))
+        except (ProposalError, ModelSpecError, RSICampaignError) as exc:
+            parser.error(str(exc))
+            return 2
+        print(
+            json.dumps(
+                {
+                    "model": payload["model"],
+                    "selected": None if payload["selected"] is None else payload["selected"]["id"],
+                    "promoted": payload["promoted"],
+                    "reason": payload["promotion_reason"],
                     "out": payload["out"],
                 },
                 indent=2,

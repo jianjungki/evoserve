@@ -98,6 +98,7 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
     }
     flags = {
         "enforce_eager": "--enforce-eager",
+        "enable_expert_parallel": "--enable-expert-parallel",
         "enable_prefix_caching": "--enable-prefix-caching",
         "enable_chunked_prefill": "--enable-chunked-prefill",
         "trust_remote_code": "--trust-remote-code",
@@ -354,6 +355,41 @@ class VLLMBackend:
         seed: int = 0,
         env: Mapping[str, str] | None = None,
     ) -> ServingReceipt:
+        return self.run_repeated(
+            knobs,
+            repeats=1,
+            num_prompts=num_prompts,
+            input_len=input_len,
+            output_len=output_len,
+            request_rate=request_rate,
+            max_concurrency=max_concurrency,
+            seed=seed,
+            env=env,
+        )[0]
+
+    def run_repeated(
+        self,
+        knobs: Mapping[str, Any] | None = None,
+        *,
+        repeats: int = 2,
+        num_prompts: int = 128,
+        input_len: int = 1024,
+        output_len: int = 128,
+        request_rate: float | str = "inf",
+        max_concurrency: int | None = None,
+        seed: int = 0,
+        env: Mapping[str, str] | None = None,
+    ) -> list[ServingReceipt]:
+        """Measure one launch configuration repeatedly in one server process.
+
+        A different candidate (and the independent final retest) calls this
+        method separately, which starts a fresh process.  This is the honest
+        serving analogue of TKCC's persistent session: repeated evidence for
+        the same configuration shares start-up, while a launch change does not.
+        """
+
+        if repeats < 1:
+            raise ValueError("repeats must be >= 1")
         knobs = dict(knobs or {})
         port = self.port or _free_port()
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -376,17 +412,20 @@ class VLLMBackend:
             try:
                 _wait_ready(f"http://{self.host}:{port}", process, timeout=self.start_timeout, log_path=log_path)
                 startup_s = time.monotonic() - started
-                bench = benchmark_report(
-                    base_url=f"http://{self.host}:{port}",
-                    model=self.model,
-                    num_prompts=num_prompts,
-                    input_len=input_len,
-                    output_len=output_len,
-                    request_rate=request_rate,
-                    max_concurrency=max_concurrency,
-                    seed=seed,
-                    vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
-                )
+                benches = [
+                    benchmark_report(
+                        base_url=f"http://{self.host}:{port}",
+                        model=self.model,
+                        num_prompts=num_prompts,
+                        input_len=input_len,
+                        output_len=output_len,
+                        request_rate=request_rate,
+                        max_concurrency=max_concurrency,
+                        seed=seed + run_index,
+                        vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
+                    )
+                    for run_index in range(repeats)
+                ]
             finally:
                 process.terminate()
                 try:
@@ -395,29 +434,35 @@ class VLLMBackend:
                     process.kill()
                     process.wait(timeout=10)
 
-        receipt = {
-            "schema": "rsi-repro-serving-v1",
-            "attempt_id": new_attempt_id(),
-            "at": utc_now(),
-            "backend": self.backend_name,
-            "model": self.model,
-            "command": command,
-            "knobs": knobs,
-            "knob_digest": digest(knobs),
-            "candidate_flags": flags,
-            "startup_s": startup_s,
-            "benchmark": bench.to_dict(),
-            "log": str(log_path),
-            "invariants": {
-                "model": self.model,
-                "num_prompts": num_prompts,
-                "input_len": input_len,
-                "output_len": output_len,
-                "request_rate": request_rate,
-            },
-        }
         assert self.signer is not None
-        return ServingReceipt(self.signer.sign(receipt))
+        receipts: list[ServingReceipt] = []
+        for run_index, bench in enumerate(benches):
+            receipt = {
+                "schema": "rsi-repro-serving-v1",
+                "attempt_id": new_attempt_id(),
+                "at": utc_now(),
+                "backend": self.backend_name,
+                "model": self.model,
+                "command": command,
+                "knobs": knobs,
+                "knob_digest": digest(knobs),
+                "candidate_flags": flags,
+                "startup_s": startup_s,
+                "persistent_session": repeats > 1,
+                "repeat_index": run_index,
+                "repeats": repeats,
+                "benchmark": bench.to_dict(),
+                "log": str(log_path),
+                "invariants": {
+                    "model": self.model,
+                    "num_prompts": num_prompts,
+                    "input_len": input_len,
+                    "output_len": output_len,
+                    "request_rate": request_rate,
+                },
+            }
+            receipts.append(ServingReceipt(self.signer.sign(receipt)))
+        return receipts
 
 
 @dataclasses.dataclass
