@@ -1,0 +1,452 @@
+"""vLLM serving backend.
+
+The backend drives a real ``vllm serve`` process and measures it with
+``vllm bench serve``. It deliberately does not import vLLM: the two processes
+may run in a different environment (the normal case on a laptop driving a GPU
+host), and a missing optional dependency must not break the reproduction.
+
+Only measurements reported by vLLM's own benchmark are used. No simulator is
+involved, so a receipt from this module can be used directly for integration
+work and for audits, but it is not comparable to the CPU-simulated paper tables.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..contracts import ReceiptSigner, digest, new_attempt_id, utc_now
+
+
+class ServingError(RuntimeError):
+    """A serving backend could not start, run, or produce a valid result."""
+
+
+OMNI_ONLY_FAMILIES = (
+    "Qwen/Qwen2.5-Omni",
+    "Qwen/Qwen3-Omni",
+    "OpenBMB/MiniCPM-o",
+    "MiniMaxAI/MiniMax-H3",
+    "Qwen/Qwen-Image",
+    "Wan-AI/Wan",
+    "Lightricks/LTX",
+)
+
+
+def load_signer(path: str | os.PathLike[str] | None = None) -> ReceiptSigner:
+    """Load the local harness key, creating it on first use."""
+
+    return ReceiptSigner.from_file(path or ".rsi-harness-key")
+
+
+def is_omni_model(model: str) -> bool:
+    normalized = model.lower()
+    return any(normalized.startswith(family.lower()) for family in OMNI_ONLY_FAMILIES)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def launch_prefix(value: str) -> tuple[str, ...]:
+    """Resolve a launcher name into the command prefix used to start a server.
+
+    ``omni`` is accepted for convenience because vLLM-Omni installs its model
+    registrations behind the same ``vllm`` executable. It is not a separate
+    engine and still needs ``omni: true`` in the candidate knobs.
+    """
+
+    if value == "omni":
+        return ("vllm",)
+    if value == "mock":
+        return (sys.executable, "-m", "rsi_repro.serving.fake_server")
+    return (value,)
+
+
+def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
+    """Translate a candidate into ``vllm serve`` flags.
+
+    The mapping is intentionally small and explicit. Every key below exists in
+    vLLM v0.34.0's ``vllm serve`` CLI; unknown keys are rejected so a candidate
+    can never silently claim a change it did not make.
+    """
+
+    args: list[str] = []
+    allowed = {
+        "tensor_parallel_size": "--tensor-parallel-size",
+        "pipeline_parallel_size": "--pipeline-parallel-size",
+        "data_parallel_size": "--data-parallel-size",
+        "max_model_len": "--max-model-len",
+        "gpu_memory_utilization": "--gpu-memory-utilization",
+        "max_num_seqs": "--max-num-seqs",
+        "max_num_batched_tokens": "--max-num-batched-tokens",
+        "kv_cache_dtype": "--kv-cache-dtype",
+        "quantization": "--quantization",
+        "dtype": "--dtype",
+    }
+    flags = {
+        "enforce_eager": "--enforce-eager",
+        "enable_prefix_caching": "--enable-prefix-caching",
+        "enable_chunked_prefill": "--enable-chunked-prefill",
+        "trust_remote_code": "--trust-remote-code",
+        "omni": "--omni",
+    }
+    for key, value in knobs.items():
+        if key in flags:
+            if value:
+                args.append(flags[key])
+            continue
+        if key not in allowed:
+            raise ValueError(f"unsupported vLLM candidate knob: {key}")
+        args.extend([allowed[key], str(value)])
+    return args
+
+
+def _run(cmd: Sequence[str], *, cwd: Path | None = None, timeout: float | None = None, capture: bool = True) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            list(cmd),
+            cwd=str(cwd) if cwd else None,
+            timeout=timeout,
+            text=True,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.STDOUT if capture else None,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ServingError(f"executable not found: {cmd[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ServingError(f"command timed out after {timeout}s: {' '.join(cmd)}") from exc
+
+
+def _http_json(url: str, timeout: float = 2.0) -> Any:
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return json.load(response)
+
+
+def _wait_ready(base_url: str, process: subprocess.Popen[str], *, timeout: float, log_path: Path) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:] if log_path.exists() else ""
+            raise ServingError(f"server exited with {process.returncode}\n{tail}")
+        for path in ("/health", "/v1/models"):
+            try:
+                _http_json(base_url + path)
+                return
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                pass
+        time.sleep(0.5)
+    raise ServingError(f"server did not become ready within {timeout}s")
+
+
+@dataclasses.dataclass(frozen=True)
+class VLLMBenchmark:
+    """The fields of ``vllm bench serve`` this harness relies on."""
+
+    duration_s: float
+    output_throughput: float
+    request_throughput: float
+    mean_ttft_ms: float
+    mean_tpot_ms: float
+    mean_e2el_ms: float
+    completed: int
+    failed: int
+    total_input: int
+    total_output: int
+    ttfts: tuple[float, ...] = ()
+    itls: tuple[tuple[float, ...], ...] = ()
+    e2els_s: tuple[float, ...] = ()
+
+    @property
+    def output_tokens_per_request(self) -> tuple[int, ...]:
+        return tuple(len(row) + 1 for row in self.itls if row)
+
+    @classmethod
+    def from_json(cls, payload: Mapping[str, Any]) -> "VLLMBenchmark":
+        required = (
+            "duration",
+            "output_throughput",
+            "request_throughput",
+            "mean_ttft_ms",
+            "mean_tpot_ms",
+            "mean_e2el_ms",
+            "completed",
+            "failed",
+            "total_input_tokens",
+            "total_output_tokens",
+        )
+        missing = [key for key in required if key not in payload]
+        if missing:
+            raise ServingError(f"benchmark result missing {missing}; got {sorted(payload)}")
+        ttfts = tuple(float(x) for x in payload.get("ttfts") or ())
+        itls = tuple(tuple(float(x) for x in row) for row in payload.get("itls") or ())
+        e2els = tuple(float(x) for x in payload.get("latencies") or ())
+        return cls(
+            duration_s=float(payload["duration"]),
+            output_throughput=float(payload["output_throughput"]),
+            request_throughput=float(payload["request_throughput"]),
+            mean_ttft_ms=float(payload["mean_ttft_ms"]),
+            mean_tpot_ms=float(payload["mean_tpot_ms"]),
+            mean_e2el_ms=float(payload["mean_e2el_ms"]),
+            completed=int(payload["completed"]),
+            failed=int(payload["failed"]),
+            total_input=int(payload["total_input_tokens"]),
+            total_output=int(payload["total_output_tokens"]),
+            ttfts=ttfts,
+            itls=itls,
+            e2els_s=e2els,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = dataclasses.asdict(self)
+        payload["ttfts"] = list(self.ttfts)
+        payload["itls"] = [list(row) for row in self.itls]
+        payload["e2els_s"] = list(self.e2els_s)
+        return payload
+
+
+def benchmark_report(
+    *,
+    base_url: str,
+    model: str,
+    num_prompts: int,
+    input_len: int,
+    output_len: int,
+    request_rate: float | str = "inf",
+    max_concurrency: int | None = None,
+    seed: int = 0,
+    vllm: str = "vllm",
+    timeout: float = 1800.0,
+) -> VLLMBenchmark:
+    """Run ``vllm bench serve`` against a live OpenAI-compatible endpoint."""
+
+    if vllm == "mock":
+        from .mock_bench import benchmark_report as mock_report
+
+        return mock_report(
+            base_url=base_url,
+            model=model,
+            num_prompts=num_prompts,
+            input_len=input_len,
+            output_len=output_len,
+            request_rate=request_rate,
+            max_concurrency=max_concurrency,
+            seed=seed,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="rsi-bench-") as tmp:
+        out = Path(tmp) / "bench.json"
+        cmd = [
+            vllm,
+            "bench",
+            "serve",
+            "--backend",
+            "openai",
+            "--base-url",
+            base_url,
+            "--model",
+            model,
+            "--dataset-name",
+            "random",
+            "--num-prompts",
+            str(num_prompts),
+            "--random-input-len",
+            str(input_len),
+            "--random-output-len",
+            str(output_len),
+            "--seed",
+            str(seed),
+            "--save-result",
+            "--save-detailed",
+            "--result-filename",
+            str(out),
+        ]
+        if request_rate != "inf":
+            cmd.extend(["--request-rate", str(request_rate)])
+        if max_concurrency is not None:
+            cmd.extend(["--max-concurrency", str(max_concurrency)])
+        completed = _run(cmd, timeout=timeout)
+        if completed.returncode != 0 or not out.exists():
+            raise ServingError(f"vllm bench serve failed ({completed.returncode})\n{(completed.stdout or '')[-4000:]}")
+        return VLLMBenchmark.from_json(json.loads(out.read_text(encoding="utf-8")))
+
+
+@dataclasses.dataclass
+class ServingReceipt:
+    """A signed record of one measured serving candidate."""
+
+    receipt: dict[str, Any]
+
+    def to_json(self) -> str:
+        return json.dumps(self.receipt, indent=2, sort_keys=True, ensure_ascii=False)
+
+
+@dataclasses.dataclass
+class VLLMBackend:
+    """Launch, measure, and stop a real vLLM server for one candidate.
+
+    ``launcher`` is a command prefix placed before ``serve``. By default the
+    backend calls the ``vllm`` executable. For offline validation this may be a
+    pure-Python module that implements the same CLI contract.
+    """
+
+    model: str
+    launcher: Sequence[str] = ("vllm",)
+    host: str = "127.0.0.1"
+    port: int | None = None
+    start_timeout: float = 900.0
+    log_dir: Path = Path("results/serving")
+    signer: ReceiptSigner | None = None
+
+    def __post_init__(self) -> None:
+        self.launcher = tuple(self.launcher)
+        self.log_dir = Path(self.log_dir)
+        if self.signer is None:
+            self.signer = load_signer()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port or 8000}"
+
+    @property
+    def backend_name(self) -> str:
+        return "vllm"
+
+    def serve_command(self, knobs: Mapping[str, Any], *, port: int) -> list[str]:
+        if is_omni_model(self.model) and not knobs.get("omni"):
+            raise ValueError(
+                f"{self.model} is an omni-modality model and needs 'omni: true'; "
+                "vLLM's text benchmark cannot validate its image/audio/video outputs"
+            )
+        return [
+            *self.launcher,
+            "serve",
+            self.model,
+            "--host",
+            self.host,
+            "--port",
+            str(port),
+            *candidate_args(knobs),
+        ]
+
+    def run(
+        self,
+        knobs: Mapping[str, Any] | None = None,
+        *,
+        num_prompts: int = 128,
+        input_len: int = 1024,
+        output_len: int = 128,
+        request_rate: float | str = "inf",
+        max_concurrency: int | None = None,
+        seed: int = 0,
+        env: Mapping[str, str] | None = None,
+    ) -> ServingReceipt:
+        knobs = dict(knobs or {})
+        port = self.port or _free_port()
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.log_dir / f"{new_attempt_id()}.log"
+        command = self.serve_command(knobs, port=port)
+        flags = candidate_args(knobs)
+        environment = dict(os.environ)
+        environment.update(env or {})
+        with open(log_path, "w", encoding="utf-8") as log:
+            log.write("$ " + " ".join(command) + "\n")
+            log.flush()
+            process = subprocess.Popen(
+                command,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=environment,
+            )
+            started = time.monotonic()
+            try:
+                _wait_ready(f"http://{self.host}:{port}", process, timeout=self.start_timeout, log_path=log_path)
+                startup_s = time.monotonic() - started
+                bench = benchmark_report(
+                    base_url=f"http://{self.host}:{port}",
+                    model=self.model,
+                    num_prompts=num_prompts,
+                    input_len=input_len,
+                    output_len=output_len,
+                    request_rate=request_rate,
+                    max_concurrency=max_concurrency,
+                    seed=seed,
+                    vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
+                )
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+
+        receipt = {
+            "schema": "rsi-repro-serving-v1",
+            "attempt_id": new_attempt_id(),
+            "at": utc_now(),
+            "backend": self.backend_name,
+            "model": self.model,
+            "command": command,
+            "knobs": knobs,
+            "knob_digest": digest(knobs),
+            "candidate_flags": flags,
+            "startup_s": startup_s,
+            "benchmark": bench.to_dict(),
+            "log": str(log_path),
+            "invariants": {
+                "model": self.model,
+                "num_prompts": num_prompts,
+                "input_len": input_len,
+                "output_len": output_len,
+                "request_rate": request_rate,
+            },
+        }
+        assert self.signer is not None
+        return ServingReceipt(self.signer.sign(receipt))
+
+
+@dataclasses.dataclass
+class DisplayNameServer(VLLMBackend):
+    """A dependency-free OpenAI-compatible server used for offline validation.
+
+    It serves ``/health``, ``/v1/models`` and ``/v1/completions`` so the
+    controller, verifier, and receipt path can be tested on a CPU-only machine.
+    It is *not* an inference engine and its timings are not meaningful; it is
+    only used to prove that the real-backend plumbing works end to end.
+    """
+
+    model: str = "offline-tiny"
+    host: str = "127.0.0.1"
+    port: int | None = None
+
+    def serve_command(self, knobs: Mapping[str, Any], *, port: int) -> list[str]:
+        return [
+            sys.executable,
+            "-m",
+            "rsi_repro.serving.fake_server",
+            "--model",
+            self.model,
+            "--host",
+            self.host,
+            "--port",
+            str(port),
+        ]
+
+    @property
+    def backend_name(self) -> str:
+        return "mock"

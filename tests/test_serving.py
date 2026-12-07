@@ -1,0 +1,194 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from rsi_repro.contracts import ReceiptSigner
+from rsi_repro.serving.campaign import CampaignConfig, run_campaign
+from rsi_repro.serving.vllm import (
+    DisplayNameServer,
+    VLLMBenchmark,
+    VLLMBackend,
+    candidate_args,
+    is_omni_model,
+    launch_prefix,
+    load_signer,
+)
+from rsi_repro.serving.verify import ServingVerifier, campaign_decision
+
+
+def test_candidate_args_match_vllm_flags():
+    args = candidate_args(
+        {
+            "tensor_parallel_size": 2,
+            "enable_prefix_caching": True,
+            "enforce_eager": False,
+        }
+    )
+    assert args == ["--tensor-parallel-size", "2", "--enable-prefix-caching"]
+
+
+def test_unknown_knob_is_rejected():
+    with pytest.raises(ValueError, match="unsupported"):
+        candidate_args({"made_up_knob": 1})
+
+
+def test_omni_requires_explicit_flag():
+    backend = VLLMBackend(model="Qwen/Qwen3-Omni-30B-A3B")
+    assert is_omni_model("Qwen/Qwen3-Omni-30B-A3B")
+    with pytest.raises(ValueError, match="omni"):
+        backend.serve_command({}, port=8000)
+    command = backend.serve_command({"omni": True}, port=8000)
+    assert "--omni" in command
+
+
+def test_launch_prefix_maps_omni_to_vllm():
+    assert launch_prefix("omni") == ("vllm",)
+    assert launch_prefix("mock")[1] == "-m"
+
+
+def test_vllm_json_fields_are_parsed_like_v034():
+    payload = {
+        "duration": 4.0,
+        "completed": 2,
+        "failed": 0,
+        "total_input_tokens": 100,
+        "total_output_tokens": 20,
+        "request_throughput": 0.5,
+        "output_throughput": 5.0,
+        "mean_ttft_ms": 12.0,
+        "mean_tpot_ms": 3.0,
+        "mean_e2el_ms": 40.0,
+        "ttfts": [10.0, 14.0],
+        "itls": [[2.0, 2.0], [3.0, 3.0, 3.0]],
+        "latencies": [0.05, 0.06],
+    }
+    bench = VLLMBenchmark.from_json(payload)
+    assert bench.total_input == 100
+    assert bench.total_output == 20
+    assert bench.itls[1] == (3.0, 3.0, 3.0)
+    assert bench.e2els_s == (0.05, 0.06)
+
+
+def test_mock_backend_cannot_pass_real_verification(tmp_path):
+    signer = ReceiptSigner()
+    receipt = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {}, num_prompts=2, input_len=8, output_len=4
+    ).receipt
+    verifier = ServingVerifier(
+        model="tiny",
+        expected_knobs={},
+        input_len=8,
+        output_len=4,
+        num_prompts=2,
+        signer=signer,
+    )
+    result = verifier.verify(receipt)
+    assert not result.accepted
+    assert result.first_failed_layer == 1
+    assert result.verdicts[0].invariant_id == "real_backend"
+
+
+def test_real_verification_passes_a_signed_consistent_receipt(tmp_path):
+    signer = ReceiptSigner()
+    receipt = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {"max_num_seqs": 8}, num_prompts=2, input_len=8, output_len=4
+    ).receipt
+    receipt["backend"] = "vllm"
+    receipt = signer.sign({k: v for k, v in receipt.items() if k != "harness_signature"})
+    verifier = ServingVerifier(
+        model="tiny",
+        expected_knobs={"max_num_seqs": 8},
+        input_len=8,
+        output_len=4,
+        num_prompts=2,
+        signer=signer,
+    )
+    assert verifier.verify(receipt).accepted
+
+
+def test_tampered_receipt_is_rejected(tmp_path):
+    signer = ReceiptSigner()
+    receipt = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {}, num_prompts=2, input_len=8, output_len=4
+    ).receipt
+    receipt["benchmark"]["mean_tpot_ms"] = 0.001
+    verifier = ServingVerifier(
+        model="tiny",
+        expected_knobs={},
+        input_len=8,
+        output_len=4,
+        num_prompts=2,
+        signer=signer,
+        require_real_backend=False,
+    )
+    assert not verifier.verify(receipt).accepted
+
+
+def test_gain_below_noise_does_not_promote():
+    baseline = {"benchmark": {"mean_tpot_ms": 10.0}}
+    receipts = [
+        {
+            "knobs": {},
+            "benchmark": {
+                "mean_tpot_ms": 10.5,
+                "mean_ttft_ms": 5.0,
+                "output_throughput": 1.0,
+                "itls": [[0.0105, 0.0105]],
+            },
+        }
+        for _ in range(3)
+    ]
+    decision = campaign_decision(receipts, baseline=baseline, min_relative_gain=0.02)
+    assert not decision["promote"]
+
+
+def test_end_to_end_mock_campaign(tmp_path):
+    signer = ReceiptSigner()
+    base = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {}, num_prompts=4, input_len=8, output_len=4
+    )
+    config = CampaignConfig(
+        model="tiny",
+        baseline=base.receipt,
+        candidates=[{"max_num_seqs": 8}],
+        num_prompts=4,
+        input_len=8,
+        output_len=4,
+        repeats=2,
+        launcher=("mock",),
+        out=tmp_path / "out",
+    )
+    payload = run_campaign(config, signer=signer)
+    assert payload["schema"] == "rsi-repro-serving-campaign-v1"
+    assert payload["candidates"][0]["verified"]
+    saved = json.loads(Path(payload["out"]).read_text(encoding="utf-8"))
+    assert saved["candidates"][0]["decision"]["baseline_tpot_ms"] > 0
+
+
+def test_persistent_signer_is_stable(tmp_path):
+    path = tmp_path / "key"
+    first = load_signer(path)
+    second = load_signer(path)
+    receipt = first.sign({"schema": "x"})
+    assert second.verify(receipt)
+    assert first.key_id == second.key_id
+
+
+def test_campaign_requires_persistent_signer(tmp_path):
+    base = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=load_signer(tmp_path / "key")).run(
+        {}, num_prompts=2, input_len=8, output_len=4
+    )
+    config = CampaignConfig(
+        model="tiny",
+        baseline=base.receipt,
+        candidates=[{"max_num_seqs": 8}],
+        num_prompts=2,
+        input_len=8,
+        output_len=4,
+        repeats=2,
+        launcher=("mock",),
+        out=tmp_path / "out",
+    )
+    with pytest.raises(ValueError, match="persistent signer"):
+        run_campaign(config)

@@ -53,9 +53,34 @@ pip install -e ".[dev]"
 # If your mirror cannot resolve setuptools during the build, use:
 # pip install --no-build-isolation -e ".[dev]"
 
-pytest -q                 # 28 tests: verifier, models, cost model, engine, search
+pytest -q                 # 38 tests: verifier, models, cost model, engine, search, vLLM backend
 rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
 ```
+
+## Real vLLM backend
+
+The paper reproduction above is simulated. Separately, `rsi_repro.serving` can
+drive a **real** vLLM v0.34.0 server: it starts `vllm serve`, measures with
+`vllm bench serve --save-detailed`, signs the receipt, and promotes a candidate
+only when the median repeated-run gain clears noise.
+
+Use upstream **vLLM** for text LLMs, and **vLLM-Omni** only for image, video,
+audio, or multi-stage omni models. Omni is an extension, not a faster general
+replacement; a text benchmark does not validate its multimodal outputs.
+
+```bash
+python -m rsi_repro.serving.baseline --model Qwen/Qwen3-8B \
+  --out results/serving/baseline.json
+
+rsi-repro serve --model Qwen/Qwen3-8B \
+  --baseline results/serving/baseline.json \
+  --candidate '{"enable_prefix_caching": true}' \
+  --repeats 2
+```
+
+See [docs/VLLM_BACKEND.md](docs/VLLM_BACKEND.md) for the engine choice, the Omni
+guardrail, and the honest boundary (this machine has no GPU; the real path is
+validated on CPU with an explicitly rejected stub).
 
 Single experiments:
 

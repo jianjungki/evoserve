@@ -9,6 +9,9 @@ dist/
 .vscode/
 results/_cache/
 results_smoke/
+.rsi-harness-key
+results/serving/
+results/cli_smoke/
 *.egg-info/
 src/*.egg-info/
 
