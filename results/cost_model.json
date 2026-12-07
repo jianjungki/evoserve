@@ -1,0 +1,126 @@
+{
+  "glm-5.3@H100": [],
+  "glm-5.3@B200": [
+    {
+      "config": "TP4EP1DP1CP2",
+      "feasible": true,
+      "util_score": 7.2727272727272725,
+      "tpm": 253289.36723268457,
+      "prefill_s": 0.908803365376,
+      "decode_s": 494.8018499759009,
+      "ttft_s": 0.908803365376,
+      "decode_tps": 494.8018499759009,
+      "concurrency": 16,
+      "reason": "ok"
+    },
+    {
+      "config": "TP2EP2DP1CP2",
+      "feasible": true,
+      "util_score": 7.0796460176991145,
+      "tpm": 65931.27732121157,
+      "prefill_s": 0.7192783464594287,
+      "decode_s": 124.77009025427715,
+      "ttft_s": 0.7192783464594287,
+      "decode_tps": 124.77009025427715,
+      "concurrency": 8,
+      "reason": "ok"
+    },
+    {
+      "config": "TP2EP2DP1CP1",
+      "feasible": true,
+      "util_score": 3.5398230088495573,
+      "tpm": 65360.74107177569,
+      "prefill_s": 1.026403660385524,
+      "decode_s": 124.82441264905701,
+      "ttft_s": 1.026403660385524,
+      "decode_tps": 124.82441264905701,
+      "concurrency": 8,
+      "reason": "ok"
+    },
+    {
+      "config": "TP2EP2DP2CP1",
+      "feasible": true,
+      "util_score": 7.0796460176991145,
+      "tpm": 65360.74107177569,
+      "prefill_s": 1.026403660385524,
+      "decode_s": 124.82441264905701,
+      "ttft_s": 1.026403660385524,
+      "decode_tps": 124.82441264905701,
+      "concurrency": 8,
+      "reason": "ok"
+    }
+  ],
+  "glm-5.3@GB300": [],
+  "kimi-k3@H100": [],
+  "kimi-k3@B200": [],
+  "kimi-k3@GB300": [],
+  "m3.1-flash@H100": [
+    {
+      "config": "TP1EP8DP1CP1",
+      "feasible": true,
+      "util_score": 6.451612903225807,
+      "tpm": 40683.79063470322,
+      "prefill_s": 1.2797501208864506,
+      "decode_s": 76.2982218253761,
+      "ttft_s": 1.2797501208864506,
+      "decode_tps": 76.2982218253761,
+      "concurrency": 15,
+      "reason": "ok"
+    }
+  ],
+  "m3.1-flash@B200": [
+    {
+      "config": "TP8EP1DP1CP1",
+      "feasible": true,
+      "util_score": 6.9565217391304355,
+      "tpm": 10660238.875887534,
+      "prefill_s": 1.104105744375873,
+      "decode_s": 23678.80162261525,
+      "ttft_s": 1.104105744375873,
+      "decode_tps": 23678.80162261525,
+      "concurrency": 256,
+      "reason": "ok"
+    },
+    {
+      "config": "TP4EP1DP1CP2",
+      "feasible": true,
+      "util_score": 7.2727272727272725,
+      "tpm": 5465198.725088132,
+      "prefill_s": 1.2958453558044445,
+      "decode_s": 11297.058981658907,
+      "ttft_s": 1.2958453558044445,
+      "decode_tps": 11297.058981658907,
+      "concurrency": 246,
+      "reason": "ok"
+    },
+    {
+      "config": "TP1EP8DP1CP1",
+      "feasible": true,
+      "util_score": 6.451612903225807,
+      "tpm": 710185.088774743,
+      "prefill_s": 1.219149511233016,
+      "decode_s": 1352.9879518466175,
+      "ttft_s": 1.219149511233016,
+      "decode_tps": 1352.9879518466175,
+      "concurrency": 112,
+      "reason": "ok"
+    }
+  ],
+  "m3.1-flash@GB300": [],
+  "deepseek-v4.1-flash@H100": [
+    {
+      "config": "TP2EP4DP1CP1",
+      "feasible": true,
+      "util_score": 6.6115702479338845,
+      "tpm": 34813.95179199214,
+      "prefill_s": 1.2641111375535312,
+      "decode_s": 65.77907921914264,
+      "ttft_s": 1.2641111375535312,
+      "decode_tps": 65.77907921914264,
+      "concurrency": 8,
+      "reason": "ok"
+    }
+  ],
+  "deepseek-v4.1-flash@B200": [],
+  "deepseek-v4.1-flash@GB300": []
+}

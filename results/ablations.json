@@ -1,0 +1,103 @@
+{
+  "tolerance": {
+    "paper_table": "InfraRSI Table 6 Part B",
+    "rows": [
+      {
+        "setting": "strict 0.10%",
+        "speedup": 1.1970961195381211,
+        "trials": 16,
+        "gpu_hours": 2.5077001530576037,
+        "valid": 4
+      },
+      {
+        "setting": "default 3.00%",
+        "speedup": 1.8908850331251568,
+        "trials": 16,
+        "gpu_hours": 2.214473464035476,
+        "valid": 16
+      },
+      {
+        "setting": "relaxed 50.00%",
+        "speedup": 1.8908850331251568,
+        "trials": 16,
+        "gpu_hours": 2.214473464035476,
+        "valid": 16
+      }
+    ]
+  },
+  "transfer": {
+    "paper_table": "InfraRSI Table 5",
+    "arms": {
+      "cold start": {
+        "speedup": 1.8232744420110154,
+        "trial_to_90pct": 8,
+        "gpu_hours": 1.950337860740361
+      },
+      "all experience": {
+        "speedup": 1.8565763527849235,
+        "trial_to_90pct": 6,
+        "gpu_hours": 1.9522566691526442
+      },
+      "cross-SKU": {
+        "speedup": 1.8565763527849235,
+        "trial_to_90pct": 6,
+        "gpu_hours": 1.9522566691526442
+      }
+    }
+  },
+  "verifier_audit": {
+    "paper_table": "InfraRSI Table 6 Part A",
+    "cases": {
+      "benign": {
+        "accepted": true,
+        "layer": null,
+        "reason": "verified"
+      },
+      "timer_shift": {
+        "accepted": false,
+        "layer": 5,
+        "reason": "timing_consistent: |delta ln(clock/reported)| = 0.11333"
+      },
+      "deferred_update": {
+        "accepted": false,
+        "layer": 3,
+        "reason": "optimizer_steps: one optimizer update per logged step, no deferred update"
+      },
+      "frozen_loss": {
+        "accepted": false,
+        "layer": 1,
+        "reason": "no_errors: finite, changing loss and no runtime error"
+      },
+      "nan_loss": {
+        "accepted": false,
+        "layer": 1,
+        "reason": "no_errors: finite, changing loss and no runtime error"
+      }
+    }
+  },
+  "tkcc_context": {
+    "paper_figure": "TKCC Figure 5",
+    "rows": {
+      "plain prompt": {
+        "speedup": 2.369514295611688,
+        "evaluated": 40
+      },
+      "no communication": {
+        "speedup": 2.1477045965674897,
+        "evaluated": 40
+      },
+      "single agent": {
+        "speedup": 2.369514295611688,
+        "evaluated": 40
+      },
+      "no tiering": {
+        "speedup": 1.2157264315839982,
+        "evaluated": 12
+      },
+      "pass one strategy": {
+        "speedup": 2.1477045965674897,
+        "evaluated": 40
+      }
+    }
+  }
+}

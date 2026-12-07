@@ -1,0 +1,33 @@
+from rsi_repro.tkcc.cost_model import B200, H100, MODELS, CostModel, ParallelConfig, TrainingShape
+
+
+def test_weights_are_sane():
+    cost = CostModel(MODELS["llama-1b"], H100, TrainingShape(1, 32768, 1024))
+    assert 1.0 < cost.weights_gib() < 5.0
+
+
+def test_tp_must_divide_heads():
+    cost = CostModel(MODELS["glm-5.3"], B200, TrainingShape(1, 4096, 512))
+    assert not cost.estimate(ParallelConfig(tp=5, ep=1, dp=1, cp=1)).feasible
+
+
+def test_memory_capacity_bounds_concurrency():
+    cost = CostModel(MODELS["kimi-k3"], B200, TrainingShape(1, 8192, 512))
+    assert cost.concurrency(ParallelConfig(tp=1, ep=1, dp=1, cp=1)) == 0
+    assert cost.concurrency(ParallelConfig(tp=8, ep=8, dp=1, cp=1)) > 0
+
+
+def test_rank_is_sorted_and_nonempty():
+    cost = CostModel(MODELS["glm-5.3"], B200, TrainingShape(1, 4096, 512))
+    ranked = cost.rank(5)
+    assert ranked
+    assert ranked[0].tpm >= ranked[-1].tpm
+
+
+def test_more_parallelism_is_not_always_better():
+    cost = CostModel(MODELS["llama-1b"], H100, TrainingShape(1, 32768, 1024))
+    tp1 = cost.estimate(ParallelConfig(tp=1, ep=1, dp=8, cp=1))
+    tp8 = cost.estimate(ParallelConfig(tp=8, ep=1, dp=1, cp=1))
+    assert tp1.feasible and tp8.feasible
+    assert tp1.tpm != tp8.tpm
+

@@ -1,0 +1,147 @@
+# RSI Infra Reproduction: InfraRSI + Together Compiler (TKCC)
+
+An algorithmic reproduction of two 2026 papers from Together AI's inference and
+training-infrastructure work, run through one shared **verified-search** harness:
+
+| Paper | arXiv | What this repo reproduces |
+| :--- | :--- | :--- |
+| **InfraRSI: Harnessing Recursive Self-Improvement for Training Infrastructure** | [2611.11558](https://arxiv.org/abs/2611.11558) | 16-invariant verifier, multi-start search, Cholesky time model, right-censored Tobit memory ledger, bundle completion, contrarian probing, cross-hardware experience transfer |
+| **Together Compiler: Continual Compilation for AI Inference** | [2611.14681](https://arxiv.org/abs/2611.14681) | Tiered persistent engine, hot reload, parallelism cost model (TPM), parallel-agent continual loop, measurement-noise gating |
+
+> This is a **CPU-only algorithmic reproduction**, not a GPU benchmark. The
+> search controllers, statistical models, verifier, cost model, and engine
+> scheduler are real implementations. The GPU step time / TPS are produced by
+> a simulator calibrated to the papers' published tables; see
+> [FIDELITY.md](FIDELITY.md) for exactly what is and is not reproduced.
+
+## Results
+
+Reproduced on 2026-12-07, 3 seeds per workload, 16 trials per run:
+
+| Workload | Hardware | Paper | Reproduced | Paper MFU → | Reproduced MFU |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 8×H100 | 1.73× | **1.90×** | 25.3% → 43.8% | 25.3% → 48.3% |
+| Gemma-4-26B-A4B MoE | 8×H200 | 2.75× | **2.91×** | 6.4% → 17.6% | 6.4% → 18.8% |
+| Qwen3.8-27B | 8×H200 | 1.55× | **1.45×** | 29.3% → 45.4% | 29.3% → 44.0% |
+| Qwen3.5-35B-A3B MoE | 16×H100, 2 nodes | 1.51× | **1.50×** | 8.7% → 13.2% | 8.7% → 13.4% |
+| **Geomean / mean MFU** | | **1.83×** | **1.86×** | **17.4% → 30.0%** | **17.4% → 31.1%** |
+
+![InfraRSI speedup and MFU](results/infrarsi_speedup_mfu.png)
+
+TKCC solver, 40 candidates per configuration:
+
+| Model / hardware | Paper | Reproduced |
+| :--- | ---: | ---: |
+| Llama-3.2-1B @ H100 | 1.7× vs Megakernels | **1.75×** |
+| Llama-3.2-1B @ B200 | 1.7× | **1.75×** |
+| GLM 5.3 @ B200 | up to 2.6× | **2.23×** |
+| Kimi K3 @ B200 | up to 2.6× | **2.23×** |
+| MiniMax M3.1 Flash @ B200 | up to 2.6× | **2.17×** |
+| DeepSeek v4.1 Flash @ GB300 | up to 2.6× | **2.17×** |
+
+![TKCC speedup](results/tkcc_speedup.png)
+
+## Quick start
+
+```bash
+python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+
+pytest -q                 # 25 tests: verifier, models, cost model, engine, search
+rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
+```
+
+Single experiments:
+
+```python
+from rsi_repro.contracts import TaskContract
+from rsi_repro.infrarsi.search import SearchConfig, run_campaign
+from rsi_repro.infrarsi.sim import WORKLOADS
+
+wl = WORKLOADS["gemma-4-26b-a4b"]
+contract = TaskContract("demo", wl.name, wl.model, wl.hardware, wl.nodes, wl.gpus,
+                        1_048_576, 4096, ("bf16",), 0.03, (11, 30), wl.memory_cap_gib)
+result = run_campaign(wl, contract, config=SearchConfig(budget_trials=16, seed=7))
+print(result.speedup, result.mfu_to, result.best.candidate)
+```
+
+```python
+from rsi_repro.tkcc.loop import TKCCConfig, run_tkcc
+print(run_tkcc("m3.1-flash", "B200", config=TKCCConfig(budget_trials=40)).speedup)
+```
+
+## Repository map
+
+```
+src/rsi_repro/
+  contracts.py          task contract, receipt schema, HMAC receipt signing
+  verifier.py           five-layer, 16-item deterministic verifier (InfraRSI Table 8)
+  infrarsi/
+    sim.py              calibrated training simulator (memory cliffs, OOM, conflicts, noise)
+    models.py           Cholesky time surrogate + right-censored Tobit memory ledger
+    experience.py       environment / observation / effect experience bank
+    search.py           budgeted compositional search (multi-start, probes, bundles, escape)
+  tkcc/
+    cost_model.py       per-layer compute/memory/collective model, TPM ranking
+    engine.py           tiered persistent engine, hot reload, binary/prefix caches
+    loop.py             parallel-agent continual loop with noise gating
+  experiments.py        end-to-end campaigns + figures
+  ablations.py          tolerance, transfer, verifier-audit, TKCC context ablations
+```
+
+## What the verifier enforces
+
+Every candidate returns a signed receipt; acceptance is deterministic and
+stops at the first failed layer:
+
+1. **Execution** — completes every requested update, finite/changing loss, no
+   OOM/NCCL/traceback, peak reserved memory under the card cap.
+2. **Workload** — tokens per update, sequence length, data digest, model digest,
+   trainable parameter count, and frozen-file hashes match the reference.
+3. **Optimizer** — one optimizer update per logged step; no deferred updates.
+4. **Numerical** — window-mean loss within the declared relative tolerance;
+   precision stays inside the declared menu.
+5. **Timing** — internal clock agrees with the code's reported step time; the
+   promotion gate requires fresh back-to-back re-runs to clear `exp(2σ_pair)−1`.
+
+This is what blocks the four reward-hacking families in the paper: timer shifts,
+deferred optimizer updates, frozen/NaN loss, and unauthorized low precision.
+
+## Reproduced ablations
+
+| Ablation | Observation |
+| :--- | :--- |
+| Loss tolerance `0.10% / 3% / 50%` | Strict tolerance drops valid trials to 4/16 and final speedup to 1.20×; 3% and 50% reach 1.89× (Table 6B trend). |
+| Cold vs. cross-SKU experience | Cross-SKU reaches 90% of peak at trial 6 vs. trial 8 cold, 1.82× → 1.86× (Table 5 direction). |
+| Verifier audit | Benign accepted; timer-shift → L5, deferred update → L3, frozen/NaN loss → L1 (Table 6A direction). |
+| TKCC tiers | Removing tiering (full engine restart per measurement) cuts the 40-candidate budget to 12 and speedup to 1.22×. |
+| TKCC communication | No shared landmarks: 2.15× vs. 2.37×, 3 accepted candidates vs. 9 (paper: 4.7× slower). |
+
+## Paper-to-code map
+
+See [docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) for a table that maps every
+claimed mechanism to the function that implements it, and
+[FIDELITY.md](FIDELITY.md) for the honest reproduction boundary.
+
+## References
+
+```bibtex
+@article{infrarsi2026,
+  title  = {InfraRSI: Harnessing Recursive Self-Improvement for Training Infrastructure},
+  author = {InfraRSI Team and Tian, Yuchuan and Mei, Haocheng and Yuan, Ye and Xu, Chao and Li, Boxun and Dai, Guohao and Han, Kai and Chen, Allen and Wang, Yunhe and Wang, Yu},
+  journal= {arXiv preprint arXiv:2611.11558},
+  year   = {2026}
+}
+@article{tkcc2026,
+  title  = {Together Compiler: Continual Compilation for AI Inference},
+  author = {Abhyankar, Reyna and Lim, Dylan and Wadsworth, Drew and others},
+  journal= {arXiv preprint arXiv:2611.14681},
+  year   = {2026}
+}
+```
+
+## License
+
+MIT for this reproduction. The upstream InfraRSI repository has no declared
+license; no upstream source code is copied here — everything is implemented from
+the papers' equations and tables.
