@@ -46,6 +46,8 @@ TKCC solver, 40 candidates per configuration:
 ```bash
 python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
+# If your mirror cannot resolve setuptools during the build, use:
+# pip install --no-build-isolation -e ".[dev]"
 
 pytest -q                 # 28 tests: verifier, models, cost model, engine, search
 rsi-repro run             # ~5 min CPU; writes results/*.json and results/*.png
