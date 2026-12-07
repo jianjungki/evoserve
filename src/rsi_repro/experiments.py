@@ -274,7 +274,7 @@ def _plot_summary(infrarsi: dict[str, Any], tkcc: dict[str, Any], out_dir: Path)
     ]
     ax.plot([0, 50], [0, 50], ls=":", color="#999", lw=1)
     ax.scatter(base, got, s=36, color="#2f6fdd", zorder=3)
-    offsets = [(12, -6), (12, -20), (-64, 4), (-58, 10)]
+    offsets = [(13, -4), (13, -19), (-70, 6), (13, 8)]
     for (b, g, name), (dx, dy) in zip(zip(base, got, names), offsets):
         short = name.split(chr(10))[0].split("-")[0]
         ax.annotate(

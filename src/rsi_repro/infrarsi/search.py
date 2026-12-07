@@ -198,13 +198,6 @@ class CompositionalSearch:
             for name, value in self._experience.items():
                 if name in self.vocabulary:
                     priors.setdefault(name, 0.7 * value)
-        if self.bank and self.config.experience_retrieval == "all":
-            best = self.bank.best_observation(self._target_env())
-            if best is not None:
-                # Counterfactual: a verified run of this task is already in the bank,
-                # so its measured levers need not be rediscovered from scratch.
-                for name in changed_knobs(candidate_from(best.knobs, best.patches), self.workload.reference):
-                    priors.setdefault(name, math.log(1.08))
         if "pair:compile+cached_flex_attn" in self.vocabulary:
             priors["pair:compile+cached_flex_attn"] = math.log(1.04)
         if "pair:seq_parallel+overlap_grad" in self.vocabulary:

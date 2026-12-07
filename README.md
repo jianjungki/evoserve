@@ -23,8 +23,8 @@ Reproduced on 2026-12-07, 3 seeds per workload, up to 20 trials per run:
 | Qwen3.5-9B | 8×H100 | 1.73× | **1.92×** | 25.3% → 43.8% | 25.3% → 48.6% |
 | Gemma-4-26B-A4B MoE | 8×H200 | 2.75× | **2.67×** | 6.4% → 17.6% | 6.4% → 17.1% |
 | Qwen3.8-27B | 8×H200 | 1.55× | **1.60×** | 29.3% → 45.4% | 29.3% → 46.8% |
-| Qwen3.5-35B-A3B MoE | 16×H100, 2 nodes | 1.51× | **1.47×** | 8.7% → 13.2% | 8.7% → 12.8% |
-| **Geomean / mean MFU** | | **1.83×** | **1.86×** | **17.4% → 30.0%** | **17.4% → 31.3%** |
+| Qwen3.5-35B-A3B MoE | 16×H100, 2 nodes | 1.51× | **1.53×** | 8.7% → 13.2% | 8.7% → 13.3% |
+| **Geomean / mean MFU** | | **1.83×** | **1.88×** | **17.4% → 30.0%** | **17.4% → 31.4%** |
 
 ![InfraRSI speedup and MFU](results/infrarsi_speedup_mfu.png)
 
@@ -32,7 +32,7 @@ TKCC solver, 40 candidates per configuration:
 
 | Model / hardware | Paper | Reproduced |
 | :--- | ---: | ---: |
-| Llama-3.2-1B @ H100 | 1.7× vs Megakernels | **1.75×** |
+| Llama-3.2-1B @ H100 | 1.7× | **1.75×** |
 | Llama-3.2-1B @ B200 | 1.7× | **1.75×** |
 | GLM 5.3 @ B200 | up to 2.6× | **2.23×** |
 | Kimi K3 @ B200 | up to 2.6× | **2.23×** |
@@ -40,6 +40,10 @@ TKCC solver, 40 candidates per configuration:
 | DeepSeek v4.1 Flash @ GB300 | up to 2.6× | **2.17×** |
 
 ![TKCC speedup](results/tkcc_speedup.png)
+
+Speedups are relative to the stock engine. Absolute TPS in this repo is not
+hardware-calibrated (Llama@H100 lands at 1,225 vs. the paper's 2,100 TPS), so
+only the ratio is claimed.
 
 ## Quick start
 
@@ -116,8 +120,8 @@ deferred optimizer updates, frozen/NaN loss, and unauthorized low precision.
 
 | Ablation | Observation |
 | :--- | :--- |
-| Loss tolerance `0.10% / 3% / 50%` | Strict tolerance drops valid trials to 6/20 and final speedup to 1.53×; 3% and 50% reach 1.91× (Table 6B trend). |
-| Cold vs. all vs. cross-SKU experience | 1.79× → 1.89× → 1.98×. The trials-to-90% statistic saturates at this short budget and is not claimed as a win. |
+| Loss tolerance `0.10% / 3% / 50%` | Strict tolerance rejects much of this simulator's noisier output (6/20 valid, 1.53×); 3% and 50% reach 1.91×. The paper keeps 13/16 valid at strict tolerance, so only the direction is reproduced. |
+| Cold vs. all vs. cross-SKU experience | Final speedup 1.79× → 1.89× → 1.98× (paper 1.70× → 1.70× → 1.82×). The trials-to-90% ordering did not reproduce (cold 7, all 7, cross-SKU 16): warm starts already begin near the threshold at this budget. |
 | Verifier audit | Benign accepted; timer-shift → L5, deferred update → L3, frozen/NaN loss → L1 (Table 6A direction). |
 | TKCC tiers | Removing tiering (full engine restart per measurement) cuts the 40-candidate budget to 12 and speedup to 1.22×. |
 | TKCC communication | No shared landmarks: 2.15× vs. 2.37×; single-agent and pass-one-strategy match the no-communication arm. |
@@ -130,10 +134,11 @@ claimed mechanism to the function that implements it, and
 
 ## References
 
-The two PDFs used for this reproduction are kept in
-[docs/papers/](docs/papers/):
-`tkcc.pdf` ([arXiv:2611.14681](https://arxiv.org/abs/2611.14681)) and
-`infrarsi.pdf` ([arXiv:2611.11558](https://arxiv.org/abs/2611.11558)).
+The two source papers are
+[TKCC (arXiv:2611.14681)](https://arxiv.org/abs/2611.14681) and
+[InfraRSI (arXiv:2611.11558)](https://arxiv.org/abs/2611.11558); exact table
+values used for calibration are quoted in
+[docs/PAPER_NOTES.md](docs/PAPER_NOTES.md).
 
 ```bibtex
 @article{infrarsi2026,

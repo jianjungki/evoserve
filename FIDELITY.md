@@ -48,8 +48,11 @@ paper table is copied into a result.
 - The 1,212-execution historical corpus and its exact 67.0% acceptance rate.
 - The paper's exact trial budgets and stopping points; this repo uses one
   20-trial budget for all four workloads and reports the mean of 3 seeds.
-- The paper's trials-to-90%-log-speedup table: at a 20-trial budget both cold
-  and warm arms saturate, so only final speedup is claimed as a transfer win.
+- The paper's trials-to-90%-log-speedup ordering (cold >15, all >17, cross-SKU 9).
+  Final speedup transfer reproduces, but at this budget the cold arm starts near
+  the threshold, so the convergence-speed claim is reported as not reproduced.
+- The paper's mild strict-tolerance penalty (13/16 valid). The simulator's
+  per-run offset is larger, so 0.10% tolerance rejects most trials (6/20).
 
 ## Why the numbers are still meaningful
 

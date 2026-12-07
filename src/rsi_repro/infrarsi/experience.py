@@ -227,19 +227,14 @@ def seed_bank_from_table() -> ExperienceBank:
          1.62 / 1.30, (base, ("fused_norm", "fused_swiglu"))),
         (Environment("H200", 1, 8, "nvlink", "megatron", "qwen3.5", "8", "8k", "tp2"),
          1.62 / 1.24, (base | {"tp": 1, "mbs": 4}, ("fused_norm",))),
-        (Environment("H200", 1, 8, "nvlink", "megatron", "qwen3.5", "27", "8k", "tp4"),
-         4.50 / 1.40, (frozen | {"tp": 4, "mbs": 2, "recompute": "none", "compile": True},
-                       ("fused_norm", "fused_rope", "fused_swiglu"))),
-        (Environment("H100", 2, 8, "ib400", "megatron", "qwen3.5", "35", "8k", "ep8"),
-         1.89 / 1.35, (frozen | {"tp": 1, "ep": 8, "recompute": "none", "compile": True,
-                                 "nccl_channels": 32},
-                       ("fused_swiglu", "bucketed_grad_norm"))),
     ]
     for env, step_s, (knobs, patches) in packs:
         bank.add_observation(Observation(
             env, knobs, patches, step_s=step_s, peak_memory_gib=0.0, verified=True
         ))
-    h20, h100, h200, h200_27, h100x2 = (pack[0] for pack in packs)
+    h20, h100, h200 = (pack[0] for pack in packs)
+    h200_27 = Environment("H200", 1, 8, "nvlink", "megatron", "qwen3.5", "27", "8k", "tp4")
+    h100x2 = Environment("H100", 2, 8, "ib400", "megatron", "qwen3.5", "35", "8k", "ep8")
     bank.add_effective("fp8=on", math.log(1.58), h20)
     bank.add_effective("fp8=on", math.log(1.30), h200)
     bank.add_effective("tp=2", math.log(1.24), h20)
