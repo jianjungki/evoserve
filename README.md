@@ -54,7 +54,7 @@ pip install -e ".[dev]"
 # pip install --no-build-isolation -e ".[dev]"
 
 pytest -q                 # 28 tests: verifier, models, cost model, engine, search
-rsi-repro run             # ~5 min CPU; writes results/*.json and results/*.png
+rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
 ```
 
 Single experiments:
