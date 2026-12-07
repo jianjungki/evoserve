@@ -130,6 +130,11 @@ claimed mechanism to the function that implements it, and
 
 ## References
 
+The two PDFs used for this reproduction are kept in
+[docs/papers/](docs/papers/):
+`tkcc.pdf` ([arXiv:2611.14681](https://arxiv.org/abs/2611.14681)) and
+`infrarsi.pdf` ([arXiv:2611.11558](https://arxiv.org/abs/2611.11558)).
+
 ```bibtex
 @article{infrarsi2026,
   title  = {InfraRSI: Harnessing Recursive Self-Improvement for Training Infrastructure},
