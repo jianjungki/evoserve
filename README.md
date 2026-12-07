@@ -131,6 +131,10 @@ deferred optimizer updates, frozen/NaN loss, and unauthorized low precision.
 See [docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) for a table that maps every
 claimed mechanism to the function that implements it, and
 [FIDELITY.md](FIDELITY.md) for the honest reproduction boundary.
+See [docs/RELATED_WORK.md](docs/RELATED_WORK.md) for a factual comparison with
+[InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI): the two
+projects share a verified-optimization loop, but InferRSI is an engineering
+platform, not a reproduction of either paper.
 
 ## References
 
@@ -157,6 +161,7 @@ values used for calibration are quoted in
 
 ## License
 
-MIT for this reproduction. The upstream InfraRSI repository has no declared
-license; no upstream source code is copied here — everything is implemented from
-the papers' equations and tables.
+MIT for this independent reproduction. No source code from the paper authors or
+from [InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI)
+(Apache-2.0) is copied here; everything is implemented from the papers'
+equations and tables.
