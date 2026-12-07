@@ -23,9 +23,9 @@ anything for that workload. Conversely, serving a diffusion or TTS model through
 plain vLLM is not supported, so "Omni vs. vLLM" is really a question about the
 **model class**, not about which engine is faster in general.
 
-## What this repository now does
+## What EvoServe now does
 
-`rsi_repro.serving` drives a real server and measures it with vLLM's own
+`evoserve.serving` drives a real server and measures it with vLLM's own
 benchmark:
 
 - Starts `vllm serve <model> ...` on a free local port.
@@ -38,7 +38,7 @@ benchmark:
 
 The module does not import vLLM. The controller can live on a laptop while the
 engine runs on a GPU host, and a missing vLLM install cannot break the paper
-reproduction.
+reproduction harness.
 
 ## Omni guardrail
 
@@ -70,7 +70,7 @@ cd vllm-omni && uv pip install -e .
 Capture a baseline receipt:
 
 ```bash
-python -m rsi_repro.serving.baseline \
+python -m evoserve.serving.baseline \
   --model Qwen/Qwen3-8B \
   --num-prompts 128 --input-len 1024 --output-len 128 \
   --out results/serving/baseline.json
@@ -79,7 +79,7 @@ python -m rsi_repro.serving.baseline \
 Then run candidates, each measured twice:
 
 ```bash
-rsi-repro serve \
+evoserve serve \
   --model Qwen/Qwen3-8B \
   --baseline results/serving/baseline.json \
   --candidate '{"enable_prefix_caching": true}' \
@@ -95,7 +95,7 @@ regress are eligible to win.
 For an omni model:
 
 ```bash
-rsi-repro serve \
+evoserve serve \
   --model Qwen/Qwen3-Omni-30B-A3B \
   --launcher omni \
   --candidate '{"omni": true, "max_num_seqs": 64}' \

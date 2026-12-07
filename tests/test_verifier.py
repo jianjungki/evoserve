@@ -1,8 +1,8 @@
 import pytest
 
-from rsi_repro.contracts import ReceiptSigner, TaskContract, digest
-from rsi_repro.infrarsi.sim import WORKLOADS, Candidate, TrainingSim
-from rsi_repro.verifier import Verifier
+from evoserve.contracts import ReceiptSigner, TaskContract, digest
+from evoserve.infrarsi.sim import WORKLOADS, Candidate, TrainingSim
+from evoserve.verifier import Verifier
 
 
 def make(tmp_path):

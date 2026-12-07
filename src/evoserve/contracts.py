@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
-SCHEMA_TASK = "rsi-repro-task-v1"
-SCHEMA_RECEIPT = "rsi-repro-receipt-v1"
+SCHEMA_TASK = "evoserve-task-v1"
+SCHEMA_RECEIPT = "evoserve-receipt-v1"
 
 
 def canonical_json(value: Any) -> bytes:

@@ -10,7 +10,7 @@ from .experiments import run_all
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="rsi-repro", description=__doc__)
+    parser = argparse.ArgumentParser(prog="evoserve", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="reproduce both papers and write figures")
     run.add_argument("--out", default="results")
@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     run.add_argument("--tkcc-trials", type=int, default=40)
 
-    serve = sub.add_parser("serve", help="measure a real vLLM server with an RSI campaign")
+    serve = sub.add_parser("serve", help="measure fixed candidates on a real vLLM server")
     serve.add_argument("--model", required=True)
     serve.add_argument("--baseline", required=True, help="baseline receipt JSON")
     serve.add_argument(
@@ -40,40 +40,40 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--max-failure-rate", type=float, default=0.0)
     serve.add_argument("--launcher", default="vllm", help="vllm executable, 'omni', or 'mock'")
     serve.add_argument("--out", default="results/serving")
-    serve.add_argument("--key", default=".rsi-harness-key", help="persistent HMAC key shared by baseline and candidates")
+    serve.add_argument("--key", default=".evoserve-harness-key", help="persistent HMAC key shared by baseline and candidates")
 
-    rsi = sub.add_parser(
-        "rsi",
-        help="InferRSI proposals + InfraRSI learning + TKCC layouts on real vLLM",
+    evolve = sub.add_parser(
+        "evolve",
+        help="run the RISE loop: proposals + InfraRSI learning + TKCC seeds on real vLLM",
     )
-    rsi.add_argument("--model", required=True)
-    rsi.add_argument("--baseline", required=True, help="signed baseline receipt JSON")
-    rsi.add_argument("--proposals", type=Path, help="JSON list of external agent proposals")
-    rsi.add_argument(
+    evolve.add_argument("--model", required=True)
+    evolve.add_argument("--baseline", required=True, help="signed baseline receipt JSON")
+    evolve.add_argument("--proposals", type=Path, help="JSON list of external agent proposals")
+    evolve.add_argument(
         "--proposal-command",
         help="external agent command; receives --context PATH and prints proposal JSON",
     )
-    rsi.add_argument("--model-spec-json", type=Path, help="explicit ModelSpec JSON for TKCC seeds")
-    rsi.add_argument(
+    evolve.add_argument("--model-spec-json", type=Path, help="explicit ModelSpec JSON for TKCC seeds")
+    evolve.add_argument(
         "--builtin-model",
         choices=["llama-1b", "glm-5.3", "kimi-k3", "m3.1-flash", "deepseek-v4.1-flash"],
         help="use a paper ModelSpec instead of --model-spec-json",
     )
-    rsi.add_argument("--gpus", type=int, default=8)
-    rsi.add_argument("--hardware", choices=["H100", "B200", "GB300"], default="H100")
-    rsi.add_argument("--num-prompts", type=int, default=128)
-    rsi.add_argument("--input-len", type=int, default=1024)
-    rsi.add_argument("--output-len", type=int, default=128)
-    rsi.add_argument("--repeats", type=int, default=2)
-    rsi.add_argument("--final-repeats", type=int, default=2)
-    rsi.add_argument("--max-failure-rate", type=float, default=0.0)
-    rsi.add_argument("--min-relative-gain", type=float, default=0.02)
-    rsi.add_argument("--max-ttft-regression", type=float, default=0.20)
-    rsi.add_argument("--max-candidates", type=int, default=8)
-    rsi.add_argument("--launcher", default="vllm", help="vllm executable or 'mock'")
-    rsi.add_argument("--out", default="results/rsi")
-    rsi.add_argument("--experience", type=Path, help="persistent ExperienceBank JSON")
-    rsi.add_argument("--key", default=".rsi-harness-key")
+    evolve.add_argument("--gpus", type=int, default=8)
+    evolve.add_argument("--hardware", choices=["H100", "B200", "GB300"], default="H100")
+    evolve.add_argument("--num-prompts", type=int, default=128)
+    evolve.add_argument("--input-len", type=int, default=1024)
+    evolve.add_argument("--output-len", type=int, default=128)
+    evolve.add_argument("--repeats", type=int, default=2)
+    evolve.add_argument("--final-repeats", type=int, default=2)
+    evolve.add_argument("--max-failure-rate", type=float, default=0.0)
+    evolve.add_argument("--min-relative-gain", type=float, default=0.02)
+    evolve.add_argument("--max-ttft-regression", type=float, default=0.20)
+    evolve.add_argument("--max-candidates", type=int, default=8)
+    evolve.add_argument("--launcher", default="vllm", help="vllm executable or 'mock'")
+    evolve.add_argument("--out", default="results/evolve")
+    evolve.add_argument("--experience", type=Path, help="persistent ExperienceBank JSON")
+    evolve.add_argument("--key", default=".evoserve-harness-key")
     args = parser.parse_args(argv)
 
     if args.command == "run":
@@ -118,10 +118,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    if args.command == "rsi":
+    if args.command == "evolve":
         from .serving.model_spec import ModelSpecError, builtin_model_spec, load_model_spec
         from .serving.proposals import ProposalError, load_proposals, run_proposal_command
-        from .serving.rsi import RSICampaignError, config_from_cli, run_rsi_campaign
+        from .serving.evolution import EvolutionCampaignError, config_from_cli, run_evolution_campaign
         from .serving.vllm import load_signer
 
         try:
@@ -166,8 +166,8 @@ def main(argv: list[str] | None = None) -> int:
                 out=args.out,
                 experience=args.experience,
             )
-            payload = run_rsi_campaign(config, signer=load_signer(args.key))
-        except (ProposalError, ModelSpecError, RSICampaignError) as exc:
+            payload = run_evolution_campaign(config, signer=load_signer(args.key))
+        except (ProposalError, ModelSpecError, EvolutionCampaignError) as exc:
             parser.error(str(exc))
             return 2
         print(

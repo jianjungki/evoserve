@@ -1,4 +1,4 @@
-"""Unified real-serving RSI campaign.
+"""EvoServe RISE loop: propose, measure, verify, learn, retest.
 
 The three source systems contribute different pieces:
 
@@ -41,7 +41,7 @@ PARALLEL_KEYS = (
 )
 
 
-class RSICampaignError(ValueError):
+class EvolutionCampaignError(ValueError):
     """The campaign configuration cannot produce trustworthy evidence."""
 
 
@@ -72,7 +72,7 @@ class CandidateSeed:
 
 
 @dataclasses.dataclass(frozen=True)
-class RSIConfig:
+class EvolutionConfig:
     model: str
     baseline: Mapping[str, Any]
     proposals: Sequence[AgentProposal] = ()
@@ -91,7 +91,7 @@ class RSIConfig:
     explores: int = 1
     min_observed_repeats: int = 2
     launcher: Sequence[str] = ("vllm",)
-    out: Path = Path("results/rsi")
+    out: Path = Path("results/evolve")
     experience: Path | None = None
     model_description: str = ""
 
@@ -108,7 +108,7 @@ def _parallel_layout(knobs: Mapping[str, Any]) -> str:
     )
 
 
-def _model_environment(spec: ModelSpec | None, config: RSIConfig, knobs: Mapping[str, Any]) -> Environment:
+def _model_environment(spec: ModelSpec | None, config: EvolutionConfig, knobs: Mapping[str, Any]) -> Environment:
     family = (spec.name if spec else config.model).split("/")[-1].split("-")[0].lower()
     params = spec.params_b if spec else 0.0
     return Environment(
@@ -176,27 +176,27 @@ def _same_as_baseline(key: str, value: Any, baseline: Mapping[str, Any]) -> bool
     return key in defaults and defaults[key] == value
 
 
-def validate_candidate_layout(config: RSIConfig, knobs: Mapping[str, Any], *, candidate_id: str) -> None:
+def validate_candidate_layout(config: EvolutionConfig, knobs: Mapping[str, Any], *, candidate_id: str) -> None:
     world = (
         int(knobs.get("tensor_parallel_size", 1))
         * int(knobs.get("pipeline_parallel_size", 1))
         * int(knobs.get("data_parallel_size", 1))
     )
     if world > config.gpus:
-        raise RSICampaignError(f"candidate {candidate_id} needs {world} GPUs, but --gpus is {config.gpus}")
+        raise EvolutionCampaignError(f"candidate {candidate_id} needs {world} GPUs, but --gpus is {config.gpus}")
     if config.model_spec is not None:
         tp = int(knobs.get("tensor_parallel_size", 1))
         if config.model_spec.heads % tp:
-            raise RSICampaignError(
+            raise EvolutionCampaignError(
                 f"candidate {candidate_id}: TP={tp} does not divide "
                 f"{config.model_spec.heads} attention heads"
             )
         if knobs.get("enable_expert_parallel") and not config.model_spec.experts:
-            raise RSICampaignError(f"candidate {candidate_id} enables expert parallel for a dense model")
+            raise EvolutionCampaignError(f"candidate {candidate_id} enables expert parallel for a dense model")
         # vLLM's expert-parallel group spans TP x DP, not DP alone.
         ep_group = tp * int(knobs.get("data_parallel_size", 1)) if knobs.get("enable_expert_parallel") else 1
         if config.model_spec.experts and ep_group > 1 and config.model_spec.experts % ep_group:
-            raise RSICampaignError(
+            raise EvolutionCampaignError(
                 f"candidate {candidate_id}: vLLM EP group TP*DP={ep_group} does not divide "
                 f"{config.model_spec.experts} experts"
             )
@@ -232,7 +232,7 @@ def _exploration_knobs(baseline: Mapping[str, Any], existing: Sequence[Mapping[s
     return [option for option in options if digest(merge_knobs(baseline, option)) not in covered]
 
 
-def build_candidates(config: RSIConfig) -> list[CandidateSeed]:
+def build_candidates(config: EvolutionConfig) -> list[CandidateSeed]:
     """Multi-start set: TKCC layouts, external proposals, and exploration."""
 
     baseline_knobs = dict(config.baseline.get("knobs") or {})
@@ -240,7 +240,7 @@ def build_candidates(config: RSIConfig) -> list[CandidateSeed]:
     if config.model_spec is not None:
         hardware = HARDWARE.get(config.hardware)
         if hardware is None:
-            raise RSICampaignError(f"unknown hardware {config.hardware!r}; choose from {sorted(HARDWARE)}")
+            raise EvolutionCampaignError(f"unknown hardware {config.hardware!r}; choose from {sorted(HARDWARE)}")
         try:
             starts = tkcc_starts(
                 config.model_spec,
@@ -251,10 +251,10 @@ def build_candidates(config: RSIConfig) -> list[CandidateSeed]:
                 top_k=3,
             )
         except ModelSpecError as exc:
-            raise RSICampaignError(str(exc)) from exc
+            raise EvolutionCampaignError(str(exc)) from exc
         if not starts:
             weights = config.model_spec.params_b * config.model_spec.bytes_per_weight
-            raise RSICampaignError(
+            raise EvolutionCampaignError(
                 f"TKCC found no legal layout for {config.model_spec.name} on "
                 f"{config.gpus}x {config.hardware}: {weights:.0f} GiB of weights "
                 f"(before KV cache) does not fit the requested chip budget; "
@@ -303,14 +303,14 @@ def build_candidates(config: RSIConfig) -> list[CandidateSeed]:
         try:
             candidate_args(seed.knobs)
         except ValueError as exc:
-            raise RSICampaignError(f"candidate {seed.candidate_id}: {exc}") from exc
+            raise EvolutionCampaignError(f"candidate {seed.candidate_id}: {exc}") from exc
         validate_candidate_layout(config, seed.knobs, candidate_id=seed.candidate_id)
     seeds.sort(key=lambda seed: (seed.priority, -seed.tpm, seed.candidate_id))
     return seeds[: config.max_candidates]
 
 
 def _verifier(
-    config: RSIConfig,
+    config: EvolutionConfig,
     knobs: Mapping[str, Any],
     *,
     signer: ReceiptSigner,
@@ -331,7 +331,7 @@ def _verifier(
     )
 
 
-def _decision(receipts: Sequence[Mapping[str, Any]], baseline: Mapping[str, Any], config: RSIConfig) -> dict[str, Any]:
+def _decision(receipts: Sequence[Mapping[str, Any]], baseline: Mapping[str, Any], config: EvolutionConfig) -> dict[str, Any]:
     return campaign_decision(
         receipts,
         baseline=baseline,
@@ -345,7 +345,7 @@ def _receipt_median_tpot(receipts: Sequence[Mapping[str, Any]]) -> float:
     return statistics.median(values) if values else 0.0
 
 
-def _backend(config: RSIConfig, signer: ReceiptSigner, *, log_dir: Path) -> VLLMBackend:
+def _backend(config: EvolutionConfig, signer: ReceiptSigner, *, log_dir: Path) -> VLLMBackend:
     if _is_mock(config.launcher):
         return DisplayNameServer(model=config.model, log_dir=log_dir, signer=signer)
     return VLLMBackend(
@@ -356,15 +356,15 @@ def _backend(config: RSIConfig, signer: ReceiptSigner, *, log_dir: Path) -> VLLM
     )
 
 
-def run_rsi_campaign(config: RSIConfig, *, signer: ReceiptSigner | None = None) -> dict[str, Any]:
+def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | None = None) -> dict[str, Any]:
     """Run a complete proposal -> measure -> learn -> retest campaign."""
 
     if config.repeats < 2 or config.final_repeats < 2:
-        raise RSICampaignError("repeats and final_repeats must both be >= 2")
+        raise EvolutionCampaignError("repeats and final_repeats must both be >= 2")
     if signer is None:
-        raise RSICampaignError("a persistent signer is required")
+        raise EvolutionCampaignError("a persistent signer is required")
     if is_omni_model(config.model):
-        raise RSICampaignError(
+        raise EvolutionCampaignError(
             "the text RSI campaign refuses omni-modality models; "
             "use vLLM-Omni with a modality-specific quality gate"
         )
@@ -374,11 +374,11 @@ def run_rsi_campaign(config: RSIConfig, *, signer: ReceiptSigner | None = None) 
     baseline_knobs = dict(baseline.get("knobs") or {})
     base_check = _verifier(config, baseline_knobs, signer=signer, real=real).verify(baseline)
     if not base_check.accepted:
-        raise RSICampaignError(f"baseline receipt rejected: {base_check.reason}")
+        raise EvolutionCampaignError(f"baseline receipt rejected: {base_check.reason}")
 
     candidates = build_candidates(config)
     if not candidates:
-        raise RSICampaignError("no legal candidates; provide proposals, a model spec, or exploration knobs")
+        raise EvolutionCampaignError("no legal candidates; provide proposals, a model spec, or exploration knobs")
 
     bank = ExperienceBank.load(config.experience) if config.experience and config.experience.exists() else ExperienceBank()
     baseline_tpot = float((baseline.get("benchmark") or {}).get("mean_tpot_ms", 0.0))
@@ -495,7 +495,7 @@ def run_rsi_campaign(config: RSIConfig, *, signer: ReceiptSigner | None = None) 
     if config.experience is not None:
         bank.save(config.experience)
     payload = {
-        "schema": "rsi-repro-rsi-campaign-v1",
+        "schema": "evoserve-evolve-campaign-v1",
         "at": utc_now(),
         "papers": {
             "tkcc": "arXiv:2611.14681",
@@ -535,7 +535,7 @@ def run_rsi_campaign(config: RSIConfig, *, signer: ReceiptSigner | None = None) 
         "promotion_reason": promotion_reason,
         "winner": None if not promoted else selected["candidate"],
     }
-    out_path = config.out / "rsi_campaign.json"
+    out_path = config.out / "evolve_campaign.json"
     out_path.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
     payload["out"] = str(out_path)
     return payload
@@ -559,13 +559,13 @@ def config_from_cli(
     max_ttft_regression: float = 0.20,
     max_candidates: int = 8,
     launcher: str = "vllm",
-    out: str | Path = "results/rsi",
+    out: str | Path = "results/evolve",
     experience: str | Path | None = None,
-) -> RSIConfig:
+) -> EvolutionConfig:
     from .vllm import launch_prefix
 
     baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
-    return RSIConfig(
+    return EvolutionConfig(
         model=model,
         baseline=baseline,
         proposals=proposals,
@@ -589,11 +589,11 @@ def config_from_cli(
 
 __all__ = [
     "CandidateSeed",
-    "RSICampaignError",
-    "RSIConfig",
+    "EvolutionCampaignError",
+    "EvolutionConfig",
     "build_candidates",
     "config_from_cli",
     "features_for",
     "merge_knobs",
-    "run_rsi_campaign",
+    "run_evolution_campaign",
 ]

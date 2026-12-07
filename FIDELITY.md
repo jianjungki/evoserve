@@ -1,6 +1,6 @@
 # Fidelity: what is reproduced, what is simulated
 
-This repository is an **algorithmic reproduction**. It was built and run on a
+EvoServe's algorithmic core is an **independent reproduction of the two papers**. It was built and run on a
 machine with no NVIDIA GPU, so it cannot measure real H100/H200/B200 kernels.
 The honest boundary is below.
 
@@ -46,7 +46,7 @@ paper table is copied into a result.
 - Real MoE routing imbalance, MTP acceptance statistics, collective stragglers.
 - GPU-hour and dollar costs of the published campaigns.
 - The 1,212-execution historical corpus and its exact 67.0% acceptance rate.
-- The paper's exact trial budgets and stopping points; this repo uses one
+- The paper's exact trial budgets and stopping points; EvoServe uses one
   20-trial budget for all four workloads and reports the mean of 3 seeds.
 - The paper's trials-to-90%-log-speedup ordering (cold >15, all >17, cross-SKU 9).
   Final speedup transfer reproduces, but at this budget the cold arm starts near

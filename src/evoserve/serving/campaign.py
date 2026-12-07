@@ -103,7 +103,7 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
     eligible = [row for row in results if row["verified"] and row["decision"]["promote"]]
     winner = max(eligible, key=lambda row: row["decision"]["relative_gain"]) if eligible else None
     payload = {
-        "schema": "rsi-repro-serving-campaign-v1",
+        "schema": "evoserve-serving-campaign-v1",
         "model": config.model,
         "baseline": baseline_receipt,
         "baseline_verification": base_check.to_dict(),

@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from rsi_repro.infrarsi.models import CholeskyTimeModel, TobitMemoryLedger
+from evoserve.infrarsi.models import CholeskyTimeModel, TobitMemoryLedger
 
 
 def test_cholesky_posterior_shrinks_uncertainty():

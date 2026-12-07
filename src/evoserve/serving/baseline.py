@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-len", type=int, default=128)
     parser.add_argument("--launcher", default="vllm")
     parser.add_argument("--out", type=Path, default=Path("results/serving/baseline.json"))
-    parser.add_argument("--key", type=Path, default=Path(".rsi-harness-key"))
+    parser.add_argument("--key", type=Path, default=Path(".evoserve-harness-key"))
     parser.add_argument("--timeout", type=float, default=900.0)
     args = parser.parse_args(argv)
 

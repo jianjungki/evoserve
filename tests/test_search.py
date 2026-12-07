@@ -1,10 +1,10 @@
 import math
 import statistics
 
-from rsi_repro.experiments import contract_for
-from rsi_repro.infrarsi.experience import seed_bank_from_table
-from rsi_repro.infrarsi.search import SearchConfig, run_campaign
-from rsi_repro.infrarsi.sim import WORKLOADS
+from evoserve.experiments import contract_for
+from evoserve.infrarsi.experience import seed_bank_from_table
+from evoserve.infrarsi.search import SearchConfig, run_campaign
+from evoserve.infrarsi.sim import WORKLOADS
 
 
 def test_campaign_reaches_paper_scale_on_llama_workhorse():
@@ -39,7 +39,7 @@ def test_experience_transfer_helps_or_matches_cold_start():
 
 def test_experience_priors_do_not_invert_a_sign_flip():
     """A lever that helps on H20 but hurts on H100 must not be blindly copied."""
-    from rsi_repro.infrarsi.experience import Environment, ExperienceBank
+    from evoserve.infrarsi.experience import Environment, ExperienceBank
 
     bank = ExperienceBank()
     far = Environment("H20", 1, 8, "nvlink", "megatron", "other", "70", "8k", "tp2")
@@ -76,14 +76,14 @@ def test_contrarian_probe_recovers_a_vetoed_high_impact_knob():
     """Sec. 4.2: a zero-shot prior that vetoes compile must not hide its +55%."""
     import math
 
-    from rsi_repro.contracts import ReceiptSigner
-    from rsi_repro.infrarsi.search import CompositionalSearch
-    from rsi_repro.verifier import Verifier
+    from evoserve.contracts import ReceiptSigner
+    from evoserve.infrarsi.search import CompositionalSearch
+    from evoserve.verifier import Verifier
 
     wl = WORKLOADS["gemma-4-26b-a4b"]
     contract = contract_for(wl)
     signer = ReceiptSigner()
-    from rsi_repro.infrarsi.sim import TrainingSim
+    from evoserve.infrarsi.sim import TrainingSim
 
     sim = TrainingSim(wl, contract, signer, seed=7)
     verifier = Verifier(contract, sim.reference_receipt(), sim.reference_signals(), signer)

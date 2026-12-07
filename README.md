@@ -1,18 +1,45 @@
-# RSI Infra Reproduction: InfraRSI + Together Compiler (TKCC)
+# EvoServe: A Self-Evolving Inference Engine
 
-An algorithmic reproduction of two 2026 papers from Together AI's inference and
-training-infrastructure work, run through one shared **verified-search** harness:
+**自演化推理引擎。** EvoServe turns inference serving into a measured
+self-improvement loop: an external agent proposes a change, a real vLLM server
+is measured, the evidence is verified, the result is learned, and the winning
+configuration is retested in a fresh process before it is promoted.
 
-| Paper | arXiv | What this repo reproduces |
-| :--- | :--- | :--- |
-| **InfraRSI: Harnessing Recursive Self-Improvement for Training Infrastructure** | [2611.11558](https://arxiv.org/abs/2611.11558) | 16-invariant verifier, multi-start search, Cholesky time model, right-censored Tobit memory ledger, bundle completion, contrarian probing, cross-hardware experience transfer |
-| **Together Compiler: Continual Compilation for AI Inference** | [2611.14681](https://arxiv.org/abs/2611.14681) | Tiered persistent engine, hot reload, parallelism cost model (TPM), parallel-agent continual loop, measurement-noise gating |
+EvoServe is built from three sources:
 
-> This is a **CPU-only algorithmic reproduction**, not a GPU benchmark. The
-> search controllers, statistical models, verifier, cost model, and engine
-> scheduler are real implementations. The GPU step time / TPS are produced by
-> a simulator calibrated to the papers' published tables; see
-> [FIDELITY.md](FIDELITY.md) for exactly what is and is not reproduced.
+| Source | Role in EvoServe |
+| :--- | :--- |
+| [InferRSI](https://github.com/InferMatrixLab/InferRSI) | The agent/evidence boundary: external proposals, a frozen baseline, signed receipts, retained evidence, and an independent final retest |
+| [InfraRSI (arXiv:2611.11558)](https://arxiv.org/abs/2611.11558) | The statistical search: multi-start initialization, a Cholesky time model, a right-censored Tobit memory ledger, experience transfer, and noise-gated promotion |
+| [TKCC (arXiv:2611.14681)](https://arxiv.org/abs/2611.14681) | The layout cost model: parallelism ranking by TPM, legal layout → vLLM flags, and a persistent measurement session |
+
+The internal loop is called **RISE**:
+
+```
+Propose  →  Measure  →  Verify  →  Learn  →  Retest
+   ↑                                            │
+   └────────────── experience ──────────────────┘
+```
+
+EvoServe is deliberately narrower than the marketing claim of any single
+source. It is a real serving controller: it launches vLLM, measures it with
+vLLM's own benchmark, signs receipts, and promotes only evidence that clears a
+noise gate and reproduces in a fresh process.
+
+## What is reproduced
+
+The algorithmic core is a CPU-only reproduction of the two papers' mechanisms,
+run through one shared verified-search harness:
+
+| Paper | What EvoServe implements |
+| :--- | :--- |
+| **InfraRSI** | 16-invariant verifier, multi-start search, Cholesky time model, right-censored Tobit memory ledger, bundle completion, contrarian probing, cross-hardware experience transfer |
+| **Together Compiler (TKCC)** | Tiered persistent engine, hot reload, parallelism cost model (TPM), parallel-agent continual loop, measurement-noise gating |
+
+The paper tables below come from a **calibrated CPU simulator**, not a GPU
+benchmark. The controllers, statistical models, verifier, cost model, and
+engine scheduler are real implementations. See [FIDELITY.md](FIDELITY.md) for
+exactly what is and is not reproduced.
 
 ## Results
 
@@ -41,7 +68,7 @@ TKCC solver, 40 candidates per configuration:
 
 ![TKCC speedup](results/tkcc_speedup.png)
 
-Speedups are relative to the stock engine. Absolute TPS in this repo is not
+Speedups are relative to the stock engine. Absolute TPS in EvoServe is not
 hardware-calibrated (Llama@H100 lands at 1,225 vs. the paper's 2,100 TPS), so
 only the ratio is claimed.
 
@@ -53,14 +80,14 @@ pip install -e ".[dev]"
 # If your mirror cannot resolve setuptools during the build, use:
 # pip install --no-build-isolation -e ".[dev]"
 
-pytest -q                 # 47 tests: verifier, models, cost model, engine, search, vLLM backend, RSI integration
-rsi-repro run             # ~3 min CPU; writes results/*.json and results/*.png
+pytest -q                 # 48 tests: verifier, models, cost model, engine, search, vLLM backend, EvoServe loop
+evoserve run              # ~3 min CPU; writes results/*.json and results/*.png
 ```
 
 ## Real vLLM backend
 
-The paper reproduction above is simulated. Separately, `rsi_repro.serving` can
-drive a **real** vLLM v0.34.0 server: it starts `vllm serve`, measures with
+The paper reproduction above is simulated. Separately, `evoserve.serving` drives
+a **real** vLLM v0.34.0 server: it starts `vllm serve`, measures with
 `vllm bench serve --save-detailed`, signs the receipt, and promotes a candidate
 only when the median repeated-run gain clears noise.
 
@@ -69,22 +96,21 @@ audio, or multi-stage omni models. Omni is an extension, not a faster general
 replacement; a text benchmark does not validate its multimodal outputs.
 
 ```bash
-python -m rsi_repro.serving.baseline --model Qwen/Qwen3-8B \
+python -m evoserve.serving.baseline --model Qwen/Qwen3-8B \
   --out results/serving/baseline.json
 
-rsi-repro serve --model Qwen/Qwen3-8B \
+evoserve serve --model Qwen/Qwen3-8B \
   --baseline results/serving/baseline.json \
   --candidate '{"enable_prefix_caching": true}' \
   --repeats 2
 ```
 
 See [docs/VLLM_BACKEND.md](docs/VLLM_BACKEND.md) for the engine choice, the Omni
-guardrail, and the honest boundary (this machine has no GPU; the real path is
-validated on CPU with an explicitly rejected stub).
+guardrail, and the honest boundary.
 
-## Unified RSI campaign
+## The evolve loop (RISE)
 
-`rsi-repro rsi` combines the three sources in one measured loop:
+`evoserve evolve` combines the three sources in one measured loop:
 
 - **InferRSI** supplies the external-agent proposal boundary, frozen baseline,
   signed receipts, and an independent fresh-process final retest.
@@ -95,7 +121,7 @@ validated on CPU with an explicitly rejected stub).
 
 ```bash
 # 1. Capture a signed baseline on the GPU host.
-python -m rsi_repro.serving.baseline \
+python -m evoserve.serving.baseline \
   --model Qwen/Qwen3-8B \
   --num-prompts 128 --input-len 1024 --output-len 128 \
   --out results/serving/baseline.json
@@ -104,31 +130,31 @@ python -m rsi_repro.serving.baseline \
 # proposals.json: [{"id":"prefix-cache","knobs":{"enable_prefix_caching":true}}]
 
 # 3. Run the combined campaign.
-rsi-repro rsi \
+evoserve evolve \
   --model Qwen/Qwen3-8B \
   --baseline results/serving/baseline.json \
   --proposals proposals.json \
   --builtin-model llama-1b --gpus 8 --hardware H100 \
   --repeats 2 --final-repeats 2 \
   --experience results/serving/experience.json \
-  --out results/serving/rsi-001
+  --out results/serving/evolve-001
 ```
 
 Without `--model-spec-json` or `--builtin-model`, TKCC seeds are skipped and
-only agent/exploration candidates run.  A candidate is promoted only if its
+only agent/exploration candidates run. A candidate is promoted only if its
 search median clears the noise gate **and** a separate final retest repeats the
-gain.  Mock runs are recorded with `promotion_authorized: false` and can never
+gain. Mock runs are recorded with `promotion_authorized: false` and can never
 promote.
 
-See [docs/RSI_INTEGRATION.md](docs/RSI_INTEGRATION.md) for the exact mechanism
-mapping and the honest limits.
+See [docs/EVOLUTION.md](docs/EVOLUTION.md) for the exact mechanism mapping and
+the honest limits.
 
-Single experiments:
+## Single experiments
 
 ```python
-from rsi_repro.contracts import TaskContract
-from rsi_repro.infrarsi.search import SearchConfig, run_campaign
-from rsi_repro.infrarsi.sim import WORKLOADS
+from evoserve.contracts import TaskContract
+from evoserve.infrarsi.search import SearchConfig, run_campaign
+from evoserve.infrarsi.sim import WORKLOADS
 
 wl = WORKLOADS["gemma-4-26b-a4b"]
 contract = TaskContract("demo", wl.name, wl.model, wl.hardware, wl.nodes, wl.gpus,
@@ -138,14 +164,14 @@ print(result.speedup, result.mfu_to, result.best.candidate)
 ```
 
 ```python
-from rsi_repro.tkcc.loop import TKCCConfig, run_tkcc
+from evoserve.tkcc.loop import TKCCConfig, run_tkcc
 print(run_tkcc("m3.1-flash", "B200", config=TKCCConfig(budget_trials=40)).speedup)
 ```
 
 ## Repository map
 
 ```
-src/rsi_repro/
+src/evoserve/
   contracts.py          task contract, receipt schema, HMAC receipt signing
   verifier.py           five-layer, 16-item deterministic verifier (InfraRSI Table 8)
   infrarsi/
@@ -157,6 +183,12 @@ src/rsi_repro/
     cost_model.py       per-layer compute/memory/collective model, TPM ranking
     engine.py           tiered persistent engine, hot reload, binary/prefix caches
     loop.py             parallel-agent continual loop with noise gating
+  serving/
+    baseline.py         capture a signed baseline receipt from real vLLM
+    campaign.py         one-shot candidate measurement campaign
+    evolution.py        RISE loop: proposals + InfraRSI learning + TKCC seeds
+    proposals.py        external agent proposal boundary
+    vllm.py             real vLLM process manager and receipt builder
   experiments.py        end-to-end campaigns + figures
   ablations.py          tolerance, transfer, verifier-audit, TKCC context ablations
 ```
@@ -198,9 +230,8 @@ See [docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) for a table that maps every
 claimed mechanism to the function that implements it, and
 [FIDELITY.md](FIDELITY.md) for the honest reproduction boundary.
 See [docs/RELATED_WORK.md](docs/RELATED_WORK.md) for a factual comparison with
-[InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI): the two
-projects share a verified-optimization loop, but InferRSI is an engineering
-platform, not a reproduction of either paper.
+[InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI): EvoServe
+builds on its evidence boundary, but the two systems are not the same.
 
 ## References
 
@@ -227,7 +258,7 @@ values used for calibration are quoted in
 
 ## License
 
-MIT for this independent reproduction. No source code from the paper authors or
-from [InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI)
+MIT for EvoServe. No source code from the paper authors or from
+[InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI)
 (Apache-2.0) is copied here; everything is implemented from the papers'
 equations and tables.

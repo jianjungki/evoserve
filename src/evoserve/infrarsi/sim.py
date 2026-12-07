@@ -459,7 +459,7 @@ class TrainingSim:
             inv[f"file:{path}"] = expected
 
         receipt = {
-            "schema": "rsi-repro-receipt-v1",
+            "schema": "evoserve-receipt-v1",
             "run_id": f"sim-{wl.model}-{attempt}",
             "attempt_id": new_attempt_id(),
             "task_id": self.contract.task_id,
@@ -487,7 +487,7 @@ class TrainingSim:
 
     def _empty_receipt(self, candidate: Candidate, steps: int, attempt: int, peak: float) -> dict[str, Any]:
         return {
-            "schema": "rsi-repro-receipt-v1",
+            "schema": "evoserve-receipt-v1",
             "run_id": f"sim-{self.workload.model}-{attempt}",
             "attempt_id": new_attempt_id(),
             "task_id": self.contract.task_id,

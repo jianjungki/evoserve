@@ -332,7 +332,7 @@ def _plot_summary(infrarsi: dict[str, Any], tkcc: dict[str, Any], out_dir: Path)
     ax.tick_params(axis="x", labelsize=7)
     ax.set_title("Hacks caught by layer")
     ax.set_ylabel("cases")
-    fig.suptitle("Verified-search reproduction: InfraRSI (2611.11558) + TKCC (2611.14681)", fontsize=12)
+    fig.suptitle("EvoServe verified search: InfraRSI (2611.11558) + TKCC (2611.14681)", fontsize=12)
     fig.savefig(out_dir / "summary.png", dpi=170, bbox_inches="tight")
     plt.close(fig)
 

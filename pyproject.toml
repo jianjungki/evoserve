@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rsi-repro"
+name = "evoserve"
 version = "0.1.0"
-description = "Algorithmic reproduction of InfraRSI and Together Compiler (TKCC) on a shared verified-search harness"
+description = "EvoServe: a self-evolving inference engine combining InferRSI, InfraRSI, and TKCC"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -19,7 +19,7 @@ dependencies = [
 dev = ["pytest>=8"]
 
 [project.scripts]
-rsi-repro = "rsi_repro.cli:main"
+evoserve = "evoserve.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

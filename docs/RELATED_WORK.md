@@ -1,9 +1,9 @@
-# Related work: InferRSI vs. this reproduction
+# Related work: InferRSI vs. EvoServe
 
 This note compares [InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI)
-with this repository. The short version: **they operate in the same problem
+with **EvoServe**. The short version: **they operate in the same problem
 family, but they are not the same system, and InferRSI is not a reproduction of
-either paper targeted here.**
+either paper integrated into EvoServe.**
 
 ## What each project is
 
@@ -15,7 +15,7 @@ The external agent chooses and edits candidates between round submissions; the
 harness freezes inputs, runs the rounds, records evidence, and performs an
 independent final retest.
 
-**This repository** is an algorithmic reproduction of two papers:
+**EvoServe** is an algorithmic reproduction of two papers:
 
 - **InfraRSI** (arXiv:2611.11558), on recursive self-improvement for *training*
   infrastructure.
@@ -39,7 +39,7 @@ optimization experiments and keep what you learn?*
 
 ## Where they differ
 
-| Dimension | InferRSI | This repository |
+| Dimension | InferRSI | EvoServe |
 | :--- | :--- | :--- |
 | Primary goal | Production inference optimization and model bring-up | Mechanism-level reproduction and controlled ablation |
 | Workloads | Real engine checkouts, including vLLM/vLLM-Omni and NPU/GPU deployments | Four training workloads and six TKCC model/hardware pairs |
@@ -70,11 +70,11 @@ repository implements from the papers, including:
 
 ## Conclusion
 
-InferRSI and this repository are **complementary, not interchangeable**:
+InferRSI and EvoServe are **complementary, not interchangeable**:
 
 - Use InferRSI when the goal is to optimize a real inference stack and measure
   the result on the target hardware.
-- Use this repository when the goal is to inspect, test, and ablate the specific
+- Use EvoServe when the goal is to inspect, test, and ablate the specific
   mechanisms claimed by the InfraRSI and TKCC papers under a transparent,
   reproducible boundary.
 
@@ -91,9 +91,9 @@ by `TrainingSim.run()` (`per_step`, `invariants`, `memory`, `events`,
 unchanged. If InferRSI code is reused, preserve its Apache-2.0 `LICENSE` and
 `NOTICE` obligations.
 
-That adapter now exists for inference serving: `rsi-repro rsi` consumes
+That adapter now exists for inference serving: `evoserve evolve` consumes
 InferRSI-style external proposals and runs them through a real vLLM server,
 while using InfraRSI's Cholesky/experience mechanisms and TKCC's layout ranking.
 It is an integration at the **boundary**, not a copy of InferRSI's code or a
 claim that InferRSI implements these papers. See
-[RSI_INTEGRATION.md](RSI_INTEGRATION.md).
+[EVOLUTION.md](EVOLUTION.md).

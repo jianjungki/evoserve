@@ -1,4 +1,4 @@
-from rsi_repro.tkcc.cost_model import B200, GB300, H100, MODELS, CostModel, ParallelConfig, TrainingShape
+from evoserve.tkcc.cost_model import B200, GB300, H100, MODELS, CostModel, ParallelConfig, TrainingShape
 
 
 def test_weights_are_sane():

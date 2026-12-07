@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from rsi_repro.contracts import ReceiptSigner
-from rsi_repro.serving.campaign import CampaignConfig, run_campaign
-from rsi_repro.serving.vllm import (
+from evoserve.contracts import ReceiptSigner
+from evoserve.serving.campaign import CampaignConfig, run_campaign
+from evoserve.serving.vllm import (
     DisplayNameServer,
     VLLMBenchmark,
     VLLMBackend,
@@ -14,7 +14,7 @@ from rsi_repro.serving.vllm import (
     launch_prefix,
     load_signer,
 )
-from rsi_repro.serving.verify import ServingVerifier, campaign_decision
+from evoserve.serving.verify import ServingVerifier, campaign_decision
 
 
 def test_candidate_args_match_vllm_flags():
@@ -160,7 +160,7 @@ def test_end_to_end_mock_campaign(tmp_path):
         out=tmp_path / "out",
     )
     payload = run_campaign(config, signer=signer)
-    assert payload["schema"] == "rsi-repro-serving-campaign-v1"
+    assert payload["schema"] == "evoserve-serving-campaign-v1"
     assert payload["candidates"][0]["verified"]
     saved = json.loads(Path(payload["out"]).read_text(encoding="utf-8"))
     assert saved["candidates"][0]["decision"]["baseline_tpot_ms"] > 0

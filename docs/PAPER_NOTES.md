@@ -1,4 +1,4 @@
-# Paper notes: numbers this repo calibrates against
+# Paper notes: numbers EvoServe calibrates against
 
 Short quotations of the tables used to calibrate the simulator and to check the
 reproduction. Full text: [InfraRSI](https://arxiv.org/abs/2611.11558),

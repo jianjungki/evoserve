@@ -46,7 +46,7 @@ OMNI_ONLY_FAMILIES = (
 def load_signer(path: str | os.PathLike[str] | None = None) -> ReceiptSigner:
     """Load the local harness key, creating it on first use."""
 
-    return ReceiptSigner.from_file(path or ".rsi-harness-key")
+    return ReceiptSigner.from_file(path or ".evoserve-harness-key")
 
 
 def is_omni_model(model: str) -> bool:
@@ -71,7 +71,7 @@ def launch_prefix(value: str) -> tuple[str, ...]:
     if value == "omni":
         return ("vllm",)
     if value == "mock":
-        return (sys.executable, "-m", "rsi_repro.serving.fake_server")
+        return (sys.executable, "-m", "evoserve.serving.fake_server")
     return (value,)
 
 
@@ -438,7 +438,7 @@ class VLLMBackend:
         receipts: list[ServingReceipt] = []
         for run_index, bench in enumerate(benches):
             receipt = {
-                "schema": "rsi-repro-serving-v1",
+                "schema": "evoserve-serving-v1",
                 "attempt_id": new_attempt_id(),
                 "at": utc_now(),
                 "backend": self.backend_name,
@@ -483,7 +483,7 @@ class DisplayNameServer(VLLMBackend):
         return [
             sys.executable,
             "-m",
-            "rsi_repro.serving.fake_server",
+            "evoserve.serving.fake_server",
             "--model",
             self.model,
             "--host",

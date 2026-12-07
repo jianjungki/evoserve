@@ -4,17 +4,17 @@ from pathlib import Path
 
 import pytest
 
-from rsi_repro.contracts import ReceiptSigner, digest
-from rsi_repro.serving import rsi as rsi_module
-from rsi_repro.serving.model_spec import builtin_model_spec, layout_to_knobs
-from rsi_repro.serving.proposals import (
+from evoserve.contracts import ReceiptSigner, digest
+from evoserve.serving import evolution as evolution_module
+from evoserve.serving.model_spec import builtin_model_spec, layout_to_knobs
+from evoserve.serving.proposals import (
     ProposalError,
     load_proposals,
     parse_proposals,
     run_proposal_command,
 )
-from rsi_repro.serving.rsi import RSIConfig, build_candidates, run_rsi_campaign
-from rsi_repro.serving.vllm import DisplayNameServer, candidate_args, load_signer
+from evoserve.serving.evolution import EvolutionConfig, build_candidates, run_evolution_campaign
+from evoserve.serving.vllm import DisplayNameServer, candidate_args, load_signer
 
 
 def _receipt(*, signer, model, knobs, tpot, ttft=10.0, num_prompts=4):
@@ -34,7 +34,7 @@ def _receipt(*, signer, model, knobs, tpot, ttft=10.0, num_prompts=4):
         "latencies": [0.01] * num_prompts,
     }
     body = {
-        "schema": "rsi-repro-serving-v1",
+        "schema": "evoserve-serving-v1",
         "backend": "vllm",
         "model": model,
         "command": ["vllm", "serve", model],
@@ -70,7 +70,7 @@ class ScriptedBackend:
         self.invocations[key] = call_index + 1
         value = self.schedule[key]
         self.calls.append((key, call_index, dict(knobs)))
-        from rsi_repro.serving.vllm import ServingReceipt
+        from evoserve.serving.vllm import ServingReceipt
 
         if isinstance(value, (list, tuple)):
             values = [float(value[min(call_index, len(value) - 1)])] * repeats
@@ -120,9 +120,9 @@ def test_proposal_file_and_external_command(tmp_path):
 
 
 def test_tkcc_multistart_prefers_agent_then_tpm():
-    from rsi_repro.serving.proposals import AgentProposal
+    from evoserve.serving.proposals import AgentProposal
 
-    config = RSIConfig(
+    config = EvolutionConfig(
         model="tiny",
         baseline={"knobs": {}},
         proposals=[AgentProposal("agent", {"enable_prefix_caching": True})],
@@ -140,7 +140,7 @@ def test_tkcc_multistart_prefers_agent_then_tpm():
 
 def test_dense_model_rejects_expert_parallel():
     spec = builtin_model_spec("llama-1b")
-    from rsi_repro.tkcc.cost_model import ParallelConfig
+    from evoserve.tkcc.cost_model import ParallelConfig
 
     with pytest.raises(ValueError, match="dense"):
         layout_to_knobs(ParallelConfig(tp=1, ep=2, dp=1), spec)
@@ -148,7 +148,7 @@ def test_dense_model_rejects_expert_parallel():
 
 def test_tkcc_expert_parallel_folds_into_vllm_dp_world():
     spec = builtin_model_spec("glm-5.3")
-    from rsi_repro.tkcc.cost_model import ParallelConfig
+    from evoserve.tkcc.cost_model import ParallelConfig
 
     knobs = layout_to_knobs(ParallelConfig(tp=2, ep=8, dp=2), spec)
     assert knobs == {
@@ -162,9 +162,9 @@ def _run_scripted(tmp_path, monkeypatch, schedule, *, experience=None):
     signer = ReceiptSigner()
     model = "tiny"
     baseline = _receipt(signer=signer, model=model, knobs={}, tpot=10.0)
-    from rsi_repro.serving.proposals import AgentProposal
+    from evoserve.serving.proposals import AgentProposal
 
-    config = RSIConfig(
+    config = EvolutionConfig(
         model=model,
         baseline=baseline,
         proposals=[AgentProposal("cache", {"enable_prefix_caching": True}, "prefix cache cuts TTFT")],
@@ -180,8 +180,8 @@ def _run_scripted(tmp_path, monkeypatch, schedule, *, experience=None):
         experience=experience,
     )
     backend = ScriptedBackend(signer=signer, model=model, schedule=schedule)
-    monkeypatch.setattr(rsi_module, "_backend", lambda *args, **kwargs: backend)
-    return run_rsi_campaign(config, signer=signer), backend, config
+    monkeypatch.setattr(evolution_module, "_backend", lambda *args, **kwargs: backend)
+    return run_evolution_campaign(config, signer=signer), backend, config
 
 
 def test_rsi_requires_fresh_final_retest_and_updates_models(tmp_path, monkeypatch):
@@ -221,9 +221,9 @@ def test_mock_campaign_never_authorizes_promotion(tmp_path):
     baseline = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
         {}, num_prompts=2, input_len=8, output_len=4
     )
-    from rsi_repro.serving.proposals import AgentProposal
+    from evoserve.serving.proposals import AgentProposal
 
-    config = RSIConfig(
+    config = EvolutionConfig(
         model="tiny",
         baseline=baseline.receipt,
         proposals=[AgentProposal("cache", {"max_num_seqs": 8})],
@@ -236,7 +236,7 @@ def test_mock_campaign_never_authorizes_promotion(tmp_path):
         launcher=("mock",),
         out=tmp_path / "out",
     )
-    payload = run_rsi_campaign(config, signer=signer)
+    payload = run_evolution_campaign(config, signer=signer)
     assert payload["backend"] == "mock"
     assert payload["promotion_authorized"] is False
     assert payload["promoted"] is False

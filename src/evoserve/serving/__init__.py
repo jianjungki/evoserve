@@ -1,4 +1,4 @@
-"""Real serving backends for inference-time RSI."""
+"""Real serving backends for the EvoServe self-evolution loop."""
 
 from .vllm import (
     DisplayNameServer,
