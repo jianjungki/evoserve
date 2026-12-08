@@ -1,0 +1,356 @@
+# 性能优化路线图
+
+本文只讨论**已经在本集群实测过**的那条路径：1×L20 上的 Qwen3.5-9B，`vllm serve` +
+`vllm bench serve`，16 prompts × 512 in / 64 out。没有特别说明的数字都来自
+`results/k8s-evolve-00{1,2,3}` 的签名 receipt，不是仿真值。
+
+## TL;DR
+
+按 ROI 排序，前五项能拿到 3–10 倍，后面的都是个位数百分点：
+
+| 优先级 | 动作 | 预期收益 | 代价 | 现在能做吗 |
+| :--- | :--- | :--- | :--- | :--- |
+| P0 | `max_num_seqs` 扫 4 / 8 / 16（现在只试到 2） | 吞吐 **3–8×** | 无 | 是，零代码 |
+| P0 | 去掉 `enforce_eager`，开 CUDA Graph | TPOT **−15%~−30%** | 无 | 是，零代码 |
+| P1 | `--tensor-parallel-size 2`（node190 有 40 张 L20） | batch-1 解码 **1.5–1.8×** | 占 2 张卡 | 是，改 `GPUS=2` |
+| P1 | 把评测口径改成"到达率扫描 + goodput" | 避免继续优化错指标 | 改 harness | 需小改 |
+| P2 | ngram 投机解码 / FP8 KV cache | 视负载，0–40% | 改 `candidate_args` | 需小改 |
+| P2 | 编译缓存 + 权重预热（启动 476 s → 82 s） | 迭代成本 **−80%** | 改挂载 | 需小改 |
+| P3 | FP8/INT4 量化 | 吞吐 1.5–2× | 掉精度，需质量门 | 另立项 |
+
+一句话结论：**当前配置离带宽极限还有约 30% 的效率损失，但更大的一块在并发度上——
+我们只试到 `max_num_seqs=2`，而 KV cache 只用了 0.7%。**
+
+## 1. 先看清瓶颈：三个可分离的成本
+
+### 1.1 实测基线（campaign #3）
+
+| 指标 | 值 | 说明 |
+| :--- | ---: | :--- |
+| 输出吞吐 | 33.27 tok/s | `max_num_seqs=1`，16 个请求串行 |
+| 平均 TPOT | 29.11 ms | 单请求逐 token 间隔，p50 29.35 / p95 30.53 |
+| 平均 TTFT | 14.51 s | **这是排队时间，不是 prefill 时间** |
+| 首个请求 E2EL | 2.02 s | 0.15 s prefill + 64 × 29.11 ms |
+| KV cache | 285,274 tokens | 4096 上下文可容纳 69.65 倍并发 |
+| 峰值 KV 占用 | 0.7% | 显存完全不是瓶颈 |
+| 启动 | 476 s（首次，含 FlashInfer JIT）/ 81 s（后续进程） | 每次换 flag 都要付一次 |
+
+### 1.2 Decode 是带宽受限，还有 30% 没吃到
+
+L20 的显存带宽 864 GB/s，bf16 权重 16.71 GiB（17.94 GB）。batch=1 解码每一步必须把
+全部权重读一遍：
+
+```
+理论下界 = 17.94 GB / 864 GB/s = 20.8 ms/token  →  48.2 tok/s
+实测     = 29.11 ms/token                     →  33.3 tok/s
+带宽效率 = 20.8 / 29.11 = 71.3%
+```
+
+即使什么都不改，单请求理论上还有 1.45× 空间。缺的 8.3 ms 的主要嫌疑是
+`--enforce-eager`：kernel 逐个 launch，每个 decode step 有上百次 CPU 下发。
+CUDA Graph 正是为这个场景存在的。
+
+### 1.3 批处理几乎线性，而我们只开到了 2
+
+decode 的权重读取**与 batch 无关**（一次读、多 token 用），所以 step 时间基本不变，
+吞吐近似线性：
+
+| 并发 | 每 step 产出 | 预期 tok/s（按 30–36 ms/step 推算） |
+| ---: | ---: | ---: |
+| 1 | 1 | 28–33（实测 33.3） |
+| 2 | 2 | 56–66（**实测 62.3**） |
+| 4 | 4 | 111–133 |
+| 8 | 8 | 222–266 |
+| 16 | 16 | 444–533（prefill 会摊薄，见下） |
+
+第 2 行实测与推算完全吻合，说明"batch 翻倍、吞吐翻倍"在这个负载上成立。而 KV 只用了
+0.7%——`max_num_seqs=8/16` 在 46 GiB 卡上完全没有 OOM 风险。
+
+为什么 16 并发不一定是 16×：prefill 会摊薄它。可以先用一个很硬的实测上界框住：
+baseline 里首个请求的 E2EL 是 2.02 s，其中 64 × 29.11 ms 是 decode，剩下
+**prefill ≈ 0.15 s（512 token）**。16 个请求全部 prefill 完至少还要约 2.4 s；
+如果它们完全不与 decode 重叠，1024 个输出 token 的窗口就被拉到
+`1.9 + 2.4 = 4.3 s`，即 **≤ 240 tok/s**。
+
+这是悲观界（prefill 完全串行），真实调度会把 prefill 与 decode 交错，落点介于
+240 与 533 tok/s 之间。**prefill 对上限的影响是一阶的**——所以"输入长度"必须
+进入搜索空间（§2）。8 并发时 prefill 只剩约 1.2 s，上限被压到 ~370 tok/s，
+因此**建议先测到 8，再决定要不要上 16**。
+
+KV 读取同样可以忽略：本模型 32 层 × 4 kv heads × 256 head_dim × 2(K,V) × 2 B
+≈ 0.25 MB/token，16 请求 × 4096 上下文也只有 16 MB，相对 17.9 GB 的权重可忽略。
+（这一点在 128k 长上下文下会反转，届时 KV 带宽才是瓶颈。）
+
+decode 侧的算力天花板也可以估：9B 模型每 token 约 18 GFLOP，L20 dense bf16 为
+119.6 TFLOPS，batch=1 时算力只需 0.15 ms，要到 batch ≈ 140 才与 20.8 ms 的访存
+时间持平。这说的是 decode 本身；prefill 是另一回事，上面的 0.15 s 是它的实测值。
+
+### 1.4 TTFT 现在是假指标
+
+`vllm bench serve` 默认 `--request-rate inf`，16 个请求同时打入；`max_num_seqs=1`
+时只有 1 个能跑，其余排队。实测 TTFT 序列是
+`0.20, 2.10, 4.00, 5.88, 7.77, 9.69 …`，步长正好 ≈ 单请求 1.9 s。
+
+结论：**当前 TTFT ≡ 队列长度 × 单请求耗时**。所谓"`max_num_seqs=2` 让 TTFT 减半"
+只是队列减半，prefill 一点没变（真实 prefill ≈ 0.15–0.2 s）。继续拿 TTFT 当
+"首 token 性能"会得出完全错误的结论。
+
+## 2. 先修评测口径，再谈优化
+
+不做这三件事，后面的搜索会稳定地优化错方向。
+
+1. **加并发扫描维度。** 目标不是一个数，而是一条曲线：`max_num_seqs ∈ {1,2,4,8,16}`
+   下的吞吐 / TPOT / TTFT。只有这条曲线能回答"该部署多少并发"。
+2. **再加一组固定到达率。** `--request-rate 1,2,4,8`（开放环）测的是**过载前**的
+   延迟，这才是线上 SLO 关心的数；`rate=inf` 只适合测峰值吞吐。
+3. **把目标改成 goodput。** 例如 `TTFT ≤ 2 s 且 TPOT ≤ 50 ms` 时的有效 tok/s。
+   否则"最高吞吐"会推荐一个延迟不可用的配置。
+
+判据也要跟着改：
+
+- 现在的噪声门是 `max(min_relative_gain, run_spread_cv)`，`min_relative_gain=0.02`。
+  只有 16 个请求时 CV 约 1.3%，2% 的门对**小改动**太粗（prefix caching 的 +2.81%
+  刚过门，但仍然不可信）。要测 <5% 的效应，把 `--num-prompts` 提到 64–128。
+- 选优用的是单目标 `relative_gain`，所以 87% 的 `max_num_seqs` 会盖掉 2.8% 的
+  prefix caching。别指望一轮就把多个正交优化叠加起来，见 §8。
+
+## 3. P0：零代码、当天可测
+
+这三项都不用改 EvoServe，只用 `--manual-seed` 就能跑。**但 workload 必须和 baseline
+完全一致**：verifier 会检查 `num_prompts` / `input_len` / `output_len`，不一致时
+baseline 直接被判 `same_workload` 失败。所以先把 baseline 按新的样本量重抓一遍：
+
+```bash
+python -m evoserve.serving.baseline --model /models/qwen35-9b \
+  --num-prompts 64 --input-len 512 --output-len 64 \
+  --knob served_model_name=Qwen/Qwen3.5-9B --knob language_model_only=true \
+  --knob enforce_eager=true --knob gpu_memory_utilization=0.90 \
+  --knob max_model_len=4096 --knob max_num_seqs=1 \
+  --knob max_num_batched_tokens=4096 --knob tensor_parallel_size=1 \
+  --out "$OUT/baseline.json" --key "$KEY" --timeout 1800
+```
+
+然后才是候选扫描。`merge_knobs` 只会覆盖键、不会删除键，而 `candidate_args`
+对布尔值 `false` 的处理是"不追加 flag"，所以 `enforce_eager=false` 正好等价于
+**去掉** `--enforce-eager`。
+
+（已在本地核对：baseline 的 `enforce_eager=true` 叠上 `false` 后，
+`candidate_args` 输出的命令里确实没有 `--enforce-eager`。）
+
+```bash
+evoserve evolve \
+  --model /models/qwen35-9b --baseline "$OUT/baseline.json" \
+  --builtin-model qwen3.5-9b --hardware L20 --gpus 1 \
+  --manual-seed max_num_seqs=4 \
+  --manual-seed max_num_seqs=8 \
+  --manual-seed max_num_seqs=16 \
+  --manual-seed enforce_eager=false \
+  --num-prompts 64 --input-len 512 --output-len 64 \
+  --repeats 2 --final-repeats 2 --out "$OUT/sweep"
+```
+
+（`--num-prompts` 必须与 baseline 的 64 相同；漏改会看到
+`in=512 out=64 n=16` 的失败信息。）
+
+预期：`max_num_seqs=8` 是第一个"吞吐上去了、TPOT 仍在 20% 护栏内"的点；
+`enforce_eager=false` 应把 TPOT 压到 22–25 ms，单独就能让 `max_num_seqs=1`
+的吞吐到 40–45 tok/s。
+
+风险与注意：
+
+- `enforce_eager=false` 会触发 `torch.compile` + CUDA Graph 捕获，**首次启动多花几分钟**。
+  务必先把编译缓存落到 `/work`（见 §6），否则每次候选都要重编。
+- `max_num_seqs=16` 时 16 个请求全在跑，TTFT 才第一次反映真实 prefill。
+- 每项都要看 `vllm serve` 日志里有没有
+  `Enforce eager set, disabling torch.compile, CUDAGraphs`。出现了就说明 flag 没生效。
+
+## 4. P1：让评测脚本能表达"负载"
+
+现在 `run-evolve.sh` 把负载写死成"16 个请求一次性打入"，`EvolutionConfig` 里也没有
+`max_concurrency` / `request_rate`。而 `benchmark_report()` **已经支持**
+`request_rate` 和 `max_concurrency`，只是没暴露到 CLI：
+
+```python
+# src/evoserve/serving/vllm.py
+def benchmark_report(..., request_rate: float | str = "inf",
+                     max_concurrency: int | None = None, ...)
+```
+
+改动很小：在 `EvolutionConfig` 加两个字段，透传到三处 `backend.run_repeated(...)`，
+再在 `cli.py` 加两个 `add_argument`。这样"并发/到达率"就变成搜索空间的一维，
+而不是写死的常数。
+
+这一步的价值不在跑得更快，而在于**让 RSI 能自己发现最优点**：给它一条曲线，
+Cholesky 时间模型才可能学到"并发 8 是拐点"这种形状。
+
+## 5. P1：多卡 TP2——单点最大的剩余收益
+
+node190 有 40 张 L20，而 job 只申请了 1 张。decode 既受权重访存带宽限制，把权重切到
+2 张卡上就**直接减半每 step 的权重读取**：
+
+```
+TP2 理论下界 = 8.97 GB / 864 GB/s = 10.4 ms/token  →  96 tok/s（batch 1）
+通信：每层 2 次 all-reduce，每次 8 KB（4096 hidden × 2 B）
+      32 层 × 2 × (8 KB / 64 GB/s + ~10 µs 延迟) ≈ 0.6 ms
+```
+
+注意 0.6 ms 里几乎全是**延迟**，带宽只有约 8 µs。所以 L20 做 TP2 划算：访存时间从
+20.8 ms 降到 10.4 ms，而通信只加 0.6 ms（约 6%）。这与"PCIe 不适合张量并行"并不
+矛盾——那句话针对**计算受限**的大 batch，那里延迟会被放大成同步停顿；而这里是
+**带宽受限**的小 batch。
+
+```bash
+# k8s.yaml 里同时改三处：nvidia.com/gpu: "2"、gpumem: "88000"、GPUS=2
+evoserve evolve \
+  --model /models/qwen35-9b --baseline "$OUT/baseline-tp1.json" \
+  --builtin-model qwen3.5-9b --hardware L20 --gpus 2 \
+  --manual-seed tensor_parallel_size=2 \
+  --manual-seed max_num_seqs=8 \
+  --num-prompts 64 --repeats 2 --final-repeats 2 --out "$OUT/tp2"
+```
+
+现成的 TKCC 路径已支持这件事：`SAFE_STARTS["qwen3.5-9b"]` 里本来就有 `TP2`，
+只是被 `worlds(layout) > gpus` 过滤掉了。**把 `--gpus` 从 1 改成 2，
+TKCC 种子会自动多出一个 `tkcc-N-TP2EP1DP1CP1`。**
+
+预期 1.5–1.8×（不是 2×），因为 TP 每层都有一次同步，且 GDN 层的切分未必完美。
+必须实测，不要引用本文估算值。
+
+## 6. P2：启动与迭代成本（476 s → 82 s → 更低）
+
+一次 campaign 要起 6 个全新进程（baseline + 4 候选 + 复测）。按 81 s 算，光启动就
+约 8 分钟，而真正测量只有约 2 分钟。**在 RSI 里，启动成本就是搜索预算。**
+
+1. **编译缓存落地。** 开 `torch.compile` 后首次编译是分钟级，之后可复用：
+   ```yaml
+   env:
+     - name: VLLM_CACHE_ROOT
+       value: /work/vllm-cache     # 长horn PVC，跨 pod 复用
+   ```
+   `compilation_config.cache_dir` 默认随 `VLLM_CACHE_ROOT` 走，
+   `compile_cache_save_format=binary` 已默认开启。
+2. **权重预热。** 现在每个进程都从 JuiceFS（FUSE）读 17.98 GiB，首轮约 46 s/shard。
+   先把权重 `cp` 到 node-local NVMe（hostPath 或 local PV），或让 pod 常驻，
+   能省掉大半加载时间。
+3. **进程复用。** 同 flag 的 repeat 已共享进程（`persistent_session`）；不同 flag
+   必须新进程，这是 vLLM 的硬约束。不要在这一点上做"优化"（例如试图热改启动参数）。
+
+## 7. P2/P3：需要改代码或另立项
+
+### 7.1 投机解码（ngram / prompt lookup）
+
+已在集群验证 `--speculative-config '{"method":"ngram","num_speculative_tokens":4}'`
+会被接受；`SpeculativeConfig` 里确实有 `prompt_lookup_min/max`、
+`suffix_decoding_*` 等字段。
+
+但要注意：**当前 workload 是随机 token，几乎没有可复现的 n-gram**，接受率接近 0，
+净收益为负。要在真实流量（代码补全、结构化 JSON、多轮对话、RAG 引用）上测才有意义。
+这也是"评测数据集"必须先改的原因。
+
+要支持它，只需在 `candidate_args()` 的 `allowed` 里加一行：
+
+```python
+"speculative_config": "--speculative-config",   # 值直接传 JSON 字符串
+```
+
+### 7.2 FP8 KV cache
+
+`--kv-cache-dtype fp8` 已被接受，能把 KV 显存减半。但本负载 KV 只占 0.7%，
+**当下没有收益**；它的价值在长上下文 / 高并发。要试请配合 §3 的高并发一起测，
+并注意轻微精度风险（需要质量门）。
+
+### 7.3 其他低成本 flag
+
+`--performance-mode {balanced,interactivity,throughput}`（默认 balanced）和
+`--async-scheduling` 都已确认存在。它们不改模型、不改显存，属于"先试为敬"：
+
+```python
+allowed["performance_mode"] = "--performance-mode"
+flags["async_scheduling"] = "--async-scheduling"
+```
+
+在 batch=1/2 的 CPU 下发受限场景，`--async-scheduling` 通常能挤掉几个百分点的 TPOT。
+
+### 7.4 量化（另立项）
+
+FP8/INT4 权重能把访存减半甚至 4 倍，是唯一能突破"带宽墙"的手段（预期 1.5–2×）。
+但它改变数值行为，必须过质量门；本仓库 verifier 只有文本指标，不足以判断
+"模型有没有变傻"。建议单独一条评测线：任务准确率 + 与 bf16 的输出一致性。
+
+## 8. 搜索器自身：让"自进化"真的会进化
+
+这几点不改 vLLM，改的是 RSI 引擎。
+
+1. **单轮贪心 → 多轮叠加。** 现在选优是 `max(relative_gain)`，87% 的
+   `max_num_seqs` 会盖住 2.8% 的 prefix caching。正确姿势是**把冠军变成下一轮的
+   baseline**：
+   ```
+   round 1: baseline=seqs1          → 冠军 max_num_seqs=8
+   round 2: baseline=选手8 的 knobs  → 在它上面测 enforce_eager / prefix / ngram
+   round 3: ...
+   ```
+   `evolve --baseline` 接受任意签名 receipt，所以不需要重跑：晋级的 receipt 本身
+   就是合法的 baseline。仓库里已经带了工具：
+
+   ```bash
+   python deploy/tools/promote_baseline.py \
+     "$OUT/evolve_campaign.json" final-retest "$OUT/baseline-round2.json"
+   ```
+
+   它只复制那一条 receipt，**不修改任何字段**，所以 HMAC 签名仍然有效；候选没
+   通过噪声门或未 verify 时它会直接拒绝，避免把"没赢的配置"当成新起点。
+   下一轮把 `--baseline` 指向这个文件即可。
+2. **探索空间太窄。** `_exploration_knobs()` 只提 `max_num_seqs * 2`，且
+   `--explores 1` 只取第一个。改成 `{2, 4, 8}` 三档、`explores` 默认 3，
+   引擎就能自己找到拐点：
+
+   ```python
+   if only_seq > 0:
+       options.extend({"max_num_seqs": only_seq * m} for m in (2, 4, 8))
+   ```
+3. **`features_for` 会爆炸。** 它把"与 baseline 不同的每个键"都当特征，包括
+   `served_model_name`、`language_model_only` 这类恒定项。结果是 Cholesky 模型里
+   一堆恒为 1 的列，白吃后验方差。建议只留白名单（`max_num_seqs`、
+   `enable_prefix_caching`、`enforce_eager`、`tensor_parallel_size`…）。
+4. **样本量 vs 噪声。** 想稳定测 3% 的改进，16 个请求不够；至少 64 个、2 次重复，
+   并把 `min_relative_gain` 与实测 CV 挂钩（现在是硬编码 0.02）。
+
+## 9. 不要做的事
+
+- **不要为了"稳定"继续留着 `--enforce-eager`。** 它在这个负载上直接吃掉约 30% 带宽
+  效率，只应作为排障临时开关。
+- **不要在单卡上试 TP2。** 会被 `worlds(layout) > gpus` 过滤；要测就老实申请 2 张卡。
+- **不要把 `max_num_seqs` 一路拉到 256。** 本 baseline 已显式固定
+  `max_num_batched_tokens=4096`，所以它不会被改写；但 256 路 decode 会与 prefill
+  争抢同一个 token 预算，对 4096 上下文、16 请求的负载只有害处。
+- **不要用文本 benchmark 的结论评价 Omni。** 文本门禁判不了图像/音频质量，
+  `evolve` 会直接拒绝 Omni 模型，这是有意为之。
+- **不要在随机数据集上给 prefix caching 下结论。** 实测命中率 0.0%，+2.81% 基本是
+  噪声；它的真实价值要在"共享 system prompt"的流量上测。
+- **不要把 mock 数字写进结论。** `promotion_authorized=false` 的运行永远不能算数。
+
+## 10. 建议执行顺序
+
+| 轮次 | 内容 | GPU 时间 | 产出 |
+| :--- | :--- | ---: | :--- |
+| R1 | 并发扫描 `seqs ∈ {4,8,16}` + `enforce_eager=false` | ~35 min | 吞吐曲线 + 拐点 |
+| R2 | 以 R1 冠军为新 baseline，叠加 prefix caching / chunked prefill | ~30 min | 第二层增益 |
+| R3 | TP2（`GPUS=2`），对比 R2 冠军 | ~40 min | 多卡结论 |
+| R4 | 编译缓存 + 权重预热，重跑 R2 冠军 | ~20 min | 迭代成本 −80% 的证据 |
+| R5 | 真实流量数据集 + ngram / FP8 KV | ~1 h | 投机解码是否值得 |
+| R6 | 量化（另立项） | — | 突破带宽墙 |
+
+每轮都要保留 `evolve_campaign.json` 与 `logs/`，并写明"硬件 + 模型 + workload +
+镜像 tag"。缺这四项的对比不成立。
+
+## 附录：相关代码位置
+
+| 想改什么 | 文件 | 位置 |
+| :--- | :--- | :--- |
+| 新增可搜索的 vLLM flag | `src/evoserve/serving/vllm.py` | `candidate_args()` 的 `allowed` / `flags` |
+| 新增搜索维度（并发、到达率） | `src/evoserve/serving/evolution.py` | `EvolutionConfig`、`run_repeated` 调用处 |
+| 扩大探索空间 | `src/evoserve/serving/evolution.py` | `_exploration_knobs()` |
+| 改噪声门 / 目标函数 | `src/evoserve/serving/verify.py` | `campaign_decision()` |
+| 改特征工程 | `src/evoserve/serving/evolution.py` | `features_for()` |
+| 改集群入口 | `deploy/run-evolve.sh` | 顶部 env 与 `--manual-seed` |
+| 改资源申请 | `deploy/k8s.yaml` | `resources` / `nodeSelector` |

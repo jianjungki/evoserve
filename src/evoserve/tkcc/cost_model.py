@@ -32,10 +32,10 @@ class Hardware:
 H100 = Hardware("H100", 989.5, 78.0, 3350.0, 450.0)
 B200 = Hardware("B200", 2250.0, 180.0, 8000.0, 900.0)
 GB300 = Hardware("GB300", 2250.0, 270.0, 8000.0, 900.0, nodes=1, gpus_per_node=4)
-# Ada L20 as deployed on the test cluster: PCIe-only, 48 GiB GDDR6. The
-# BF16 tensor figure is the dense (non-sparse) rate, so layout ranking does
-# not flatter the card.
-L20 = Hardware("L20", 59.8, 48.0, 864.0, 64.0, link_latency_us=8.0)
+# Ada L20 as deployed on the test cluster: PCIe-only, 48 GiB GDDR6. 119.6 is
+# the dense BF16/FP16 tensor rate (59.8 is FP32), so layout ranking does not
+# flatter the card.
+L20 = Hardware("L20", 119.6, 48.0, 864.0, 64.0, link_latency_us=8.0)
 HARDWARE = {h.name: h for h in (H100, B200, GB300, L20)}
 
 

@@ -62,6 +62,9 @@ promoted only the one whose gain reproduced in a new process. It demonstrates
 concurrency, not the papers' training or multi-chip claims. See
 [deploy/README.md](deploy/README.md) to reproduce it.
 
+Where the remaining headroom is — and which knobs need new harness support —
+is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
 ### Simulated paper reproduction
 
 Reproduced on 2026-12-07, 3 seeds per workload, up to 20 trials per run:

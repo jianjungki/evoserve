@@ -18,6 +18,7 @@ Nothing in this path is simulated.
 | `tools/build_image.sh`, `tools/push_image.sh` | Build/push to `test-harbor.vzoom.com` |
 | `tools/harbor_setup.sh` | Restores the WSL route + `/etc/hosts` entry and logs in |
 | `tools/show_campaign.py` | Human-readable summary of `evolve_campaign.json` |
+| `tools/promote_baseline.py` | Re-roots the next round on a promoted receipt |
 
 ## 1. Build and push the image
 
