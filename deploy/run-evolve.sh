@@ -7,6 +7,7 @@ set -euo pipefail
 
 MODEL_PATH="${MODEL_PATH:-/models/qwen35-9b}"
 SERVED_NAME="${SERVED_NAME:-Qwen/Qwen3.5-9B}"
+BUILTIN_MODEL="${BUILTIN_MODEL:-qwen3.5-9b}"
 OUT="${OUT:-/work/results/evolve-001}"
 KEY="${KEY:-/work/.evoserve-harness-key}"
 PROMPTS="${PROMPTS:-16}"
@@ -19,8 +20,19 @@ MAX_CANDIDATES="${MAX_CANDIDATES:-3}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-1}"
 GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.85}"
+BASE_TP="${BASE_TP:-1}"
+PROPOSALS="${PROPOSALS:-}"
+# An empty EXTRA_BASELINE keeps the baseline reproducible as a plain,
+# unoptimised launch; it is an operator-supplied string appended verbatim.
+EXTRA_BASELINE="${EXTRA_BASELINE:-}"
 
 mkdir -p "$OUT" /work/results/serving
+
+base_args=()
+if [ -n "$EXTRA_BASELINE" ]; then
+  # shellcheck disable=SC2206
+  base_args+=($EXTRA_BASELINE)
+fi
 
 echo "== baseline (real vllm serve + vllm bench serve) =="
 python3 -m evoserve.serving.baseline \
@@ -33,22 +45,27 @@ python3 -m evoserve.serving.baseline \
   --knob "max_model_len=$MAX_MODEL_LEN" \
   --knob "max_num_seqs=$MAX_NUM_SEQS" \
   --knob "max_num_batched_tokens=$MAX_MODEL_LEN" \
-  --knob tensor_parallel_size=1 \
+  --knob "tensor_parallel_size=$BASE_TP" \
   --out "$OUT/baseline.json" \
   --key "$KEY" \
-  --timeout 1800
+  --timeout 3600
 
 echo "== evolve (RISE loop) =="
+proposal_args=()
+if [ -n "$PROPOSALS" ] && [ -f "$PROPOSALS" ]; then
+  proposal_args+=(--proposals "$PROPOSALS")
+fi
+
 python3 -m evoserve.cli evolve \
   --model "$MODEL_PATH" \
   --baseline "$OUT/baseline.json" \
-  --builtin-model qwen3.5-9b \
-  --manual-seed enable_prefix_caching=true \
-  --manual-seed max_num_seqs=2 \
+  --builtin-model "$BUILTIN_MODEL" \
+  "${proposal_args[@]}" \
   --gpus "$GPUS" --hardware "$HARDWARE" \
   --num-prompts "$PROMPTS" --input-len "$INPUT_LEN" --output-len "$OUTPUT_LEN" \
   --repeats "$REPEATS" --final-repeats 2 \
   --max-candidates "$MAX_CANDIDATES" \
+  --explores 2 \
   --experience /work/results/serving/experience.json \
   --out "$OUT" \
   --key "$KEY" \

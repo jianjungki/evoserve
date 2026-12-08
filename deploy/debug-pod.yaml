@@ -5,23 +5,39 @@ metadata:
   namespace: ai-services
 spec:
   restartPolicy: Never
-  nodeSelector:
-    gpu-group: L20
   containers:
-    - name: shell
-      image: test-harbor.vzoom.com/library/evoserve:0.1.7
-      command: ["bash", "-lc", "sleep 7200"]
+    - name: c
+      image: test-harbor.vzoom.com/library/evoserve:0.1.11
+      command: ["sleep", "infinity"]
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_LOGGING_LEVEL
+          value: INFO
       resources:
         requests:
-          cpu: "1"
-          memory: 2Gi
+          cpu: "6"
+          memory: "48Gi"
+          nvidia.com/gpu: "1"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
         limits:
-          cpu: "4"
-          memory: 8Gi
+          cpu: "8"
+          memory: "96Gi"
+          nvidia.com/gpu: "1"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
       volumeMounts:
-        - name: work
-          mountPath: /work
+        - {name: work, mountPath: /work}
+        - {name: models, mountPath: /mnt/jfs, readOnly: true}
+        - {name: models, mountPath: /models, readOnly: true, subPath: models}
+        - {name: shm, mountPath: /dev/shm}
   volumes:
     - name: work
-      persistentVolumeClaim:
-        claimName: evoserve-work
+      persistentVolumeClaim: {claimName: evoserve-work}
+    - name: models
+      persistentVolumeClaim: {claimName: evoserve-juicefs}
+    - name: shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 8Gi

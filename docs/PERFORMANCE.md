@@ -343,6 +343,69 @@ FP8/INT4 权重能把访存减半甚至 4 倍，是唯一能突破"带宽墙"的
 每轮都要保留 `evolve_campaign.json` 与 `logs/`，并写明"硬件 + 模型 + workload +
 镜像 tag"。缺这四项的对比不成立。
 
+## 11. Qwen3.8-27B-FP8：单卡实测到 +780%
+
+Campaign #4（`results/k8s-evolve-004`）把模型换成 28.75 GiB 的 FP8 27B，硬件仍是
+1×L20，workload 不变。这一节只写实测，不写推测。
+
+### 11.1 先确认能不能装下
+
+| 项 | 实测值 |
+| :--- | ---: |
+| 权重常驻 | 27.9 GiB |
+| KV cache | 52,370 tokens（4096 上下文 → 12.79 倍并发） |
+| 冷启动（JuiceFS 首次读） | 280–298 s |
+| 热启动（page cache 命中） | 7.6–7.9 s |
+
+27.9 GiB 权重加 0.57 GiB 激活，在 `gpu_memory_utilization=0.90`（38.67 GiB）下还剩
+10.15 GiB 做 KV，所以单卡装得下、KV 不是瓶颈：8 路并发时占用仍在个位数百分比。
+代价是 L20 没有 FP8 tensor core，vLLM 会走 Marlin 权重反量化，绝对数字不能外推到
+Hopper/Blackwell。
+
+### 11.2 三个杠杆的实测贡献
+
+| 配置 | tok/s | 相对 baseline | TPOT | p95 TPOT |
+| :--- | ---: | ---: | ---: | ---: |
+| baseline（seqs=1, eager） | 12.61 | — | 76.2 ms | 78 ms |
+| seqs=8 | 73.27 | +481% | 78.8 ms | 89 ms |
+| seqs=8 + CUDA Graph | 105.13 | +734% | 45.0 ms | 55 ms |
+| seqs=8 + Graph + MTP(2) | 110.94 | +780% | 45.0 ms | 102 ms |
+
+1. **批处理是主杠杆，8 路附近饱和。** decode 每步只读一遍 27.9 GiB 权重，batch 越大
+   每步产出越多、步长时间几乎不变，所以 1→4 是 3.2×、4→8 再 1.8×，而 TPOT 基本
+   持平（76→79 ms）。这是带宽墙，不是算力墙。
+2. **CUDA Graph 是单请求延迟最大的一笔。** 同样 `seqs=4`，去掉 `enforce_eager` 让
+   TPOT 从 86.5 ms 降到 43.8 ms，吞吐不变。它砍掉的是每步上百次 Python kernel
+   launch。
+3. **6→8 的跃升是 capture size 效应，不是平滑曲线。** `max_num_seqs=6` 时
+   `decode_cudagraph_capture_request_sizes=[1,2,4,6]`，8 时变成 `[1,2,3,4,6,8]`，
+   吞吐 84→105 tok/s（+25%）而 TPOT 不变，说明多的那些 replay 真的进了图。
+
+### 11.3 MTP：有收益，但要付尾延迟
+
+checkpoint 自带 FP8 MTP 头（`mtp_num_hidden_layers=1`），vLLM 0.35 把
+`method="mtp"` 解析成 `Qwen3_5MTP`，不需要单独 draft 模型。实测 `seqs=8` 下：
+
+| | tok/s | p95 TPOT |
+| :--- | ---: | ---: |
+| Graph | 105.13 | 55 ms |
+| Graph + MTP(2) | 110.94 | 102 ms |
+
+吞吐只多 6%，p95 延迟翻倍——被拒的 draft 仍要付验证成本，且 vLLM 自己警告
+`num_speculative_tokens > 1` 会在同一层上多跑几次前向。**只有一层 MTP 时，
+1 个 draft token 是更合理的默认值，目前尚未实测。**
+
+### 11.4 下一步该怎么测（按 ROI）
+
+| 优先级 | 动作 | 为什么 |
+| :--- | :--- | :--- |
+| P0 | 固定 `seqs=8 + Graph` 作新 baseline，扫 MTP token 数 1/2/3 | 现在 MTP 的吞吐/延迟权衡只有一个点 |
+| P0 | 用到达率扫描（`--request-rate`）替代 `inf` | `inf` 只测最大吞吐，测不出交互场景的拐点 |
+| P1 | 长输出（512 out）重测 6/8/12 路 | 长 decode 才会真正吃掉 KV 与带宽 |
+| P1 | `--kv-cache-dtype fp8` | KV 只占个位数百分比，收益应很小，但要证伪 |
+| P2 | TP2（`GPUS=2`） | 单卡已到 111 tok/s，TP2 的价值要看 HAMM 跨卡链路 |
+| P3 | 换 CSRC/FP8 tensor core 硬件 | 27B FP8 在 L20 上是纯带宽题 |
+
 ## 附录：相关代码位置
 
 | 想改什么 | 文件 | 位置 |

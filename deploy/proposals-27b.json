@@ -1,0 +1,32 @@
+{
+  "proposals": [
+    {
+      "id": "batch-4",
+      "hypothesis": "Dense 27B decode is weight-bandwidth bound, so one sequence cannot saturate the L20; four concurrent sequences should raise aggregate tokens/s even if per-request TPOT moves a little.",
+      "knobs": {"max_num_seqs": 4}
+    },
+    {
+      "id": "mtp-2",
+      "hypothesis": "The checkpoint ships an FP8 MTP head (mtp_num_hidden_layers=1), so vLLM's native qwen3_5_mtp speculative decoder can add drafted tokens without a separate draft model.",
+      "knobs": {"speculative_config": {"method": "mtp", "num_speculative_tokens": 2}}
+    },
+    {
+      "id": "batch-8",
+      "hypothesis": "If four concurrent sequences are still not bandwidth-limited, eight should raise sustained throughput further; the launch itself is the memory feasibility test.",
+      "knobs": {"max_num_seqs": 8}
+    },
+    {
+      "id": "batch-4-mtp-2",
+      "hypothesis": "Batching and MTP attack different limits (weight bandwidth vs. sequential decode steps), so the combination should beat either alone.",
+      "knobs": {
+        "max_num_seqs": 4,
+        "speculative_config": {"method": "mtp", "num_speculative_tokens": 2}
+      }
+    },
+    {
+      "id": "batch-4-graph",
+      "hypothesis": "The baseline runs with enforce_eager=true; enabling CUDA graphs in the decode path removes per-step Python launch overhead that matters more at small batch.",
+      "knobs": {"max_num_seqs": 4, "enforce_eager": false}
+    }
+  ]
+}

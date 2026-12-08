@@ -37,10 +37,27 @@ class AgentProposal:
         }
 
 
+# Knobs whose value is a JSON object rather than a scalar. vLLM parses these
+# with ``json.loads``; restricting them to an explicit allowlist keeps the
+# boundary from accepting arbitrary nested structures.
+STRUCTURED_KNOBS = frozenset({"speculative_config", "compilation_config"})
+
+
 def _scalar(value: Any, *, field: str) -> bool | int | float | str:
     if isinstance(value, (bool, int, float, str)):
         return value
     raise ProposalError(f"{field} must be a JSON scalar, got {type(value).__name__}")
+
+
+def _structured(value: Any, *, field: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ProposalError(f"{field} must be a JSON object, got {type(value).__name__}")
+    cleaned: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key:
+            raise ProposalError(f"{field} has a non-string key")
+        cleaned[key] = _scalar(item, field=f"{field}.{key}")
+    return cleaned
 
 
 def parse_proposal(payload: Mapping[str, Any], *, index: int = 0) -> AgentProposal:
@@ -53,6 +70,9 @@ def parse_proposal(payload: Mapping[str, Any], *, index: int = 0) -> AgentPropos
     for key, value in raw_knobs.items():
         if not isinstance(key, str) or not key:
             raise ProposalError(f"proposal #{index} has a non-string knob name")
+        if key in STRUCTURED_KNOBS:
+            knobs[key] = dict(_structured(value, field=f"knobs.{key}"))
+            continue
         knobs[key] = _scalar(value, field=f"knobs.{key}")
     proposal_id = str(payload.get("id") or payload.get("proposal_id") or f"proposal-{index:03d}")
     if not proposal_id.strip():

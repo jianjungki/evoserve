@@ -15,6 +15,7 @@ from evoserve.serving.proposals import (
 )
 from evoserve.serving.evolution import EvolutionConfig, build_candidates, run_evolution_campaign
 from evoserve.serving.vllm import DisplayNameServer, candidate_args, load_signer
+from evoserve.tkcc.cost_model import ParallelConfig
 
 
 def _receipt(*, signer, model, knobs, tpot, ttft=10.0, num_prompts=4):
@@ -119,6 +120,38 @@ def test_proposal_file_and_external_command(tmp_path):
     assert proposals[0].knobs == {"max_num_seqs": 16}
 
 
+def test_proposal_accepts_structured_speculative_config():
+    proposals = parse_proposals(
+        [
+            {
+                "id": "mtp",
+                "knobs": {
+                    "max_num_seqs": 4,
+                    "speculative_config": {"method": "mtp", "num_speculative_tokens": 2},
+                },
+            }
+        ]
+    )
+    assert proposals[0].knobs["speculative_config"] == {
+        "method": "mtp",
+        "num_speculative_tokens": 2,
+    }
+    with pytest.raises(ProposalError, match="must be a JSON object"):
+        parse_proposals([{"id": "bad", "knobs": {"speculative_config": "mtp"}}])
+    with pytest.raises(ProposalError, match="must be a JSON scalar"):
+        parse_proposals(
+            [{"id": "nested", "knobs": {"speculative_config": {"deep": {"x": 1}}}}]
+        )
+
+
+def test_qwen38_spec_seeds_are_legal():
+    spec = builtin_model_spec("qwen3.8-27b")
+    assert spec.layers == 64 and spec.global_layers == 16
+    assert layout_to_knobs(ParallelConfig(tp=2, ep=1, dp=1), spec) == {
+        "tensor_parallel_size": 2
+    }
+
+
 def test_each_manual_seed_becomes_its_own_candidate(monkeypatch, tmp_path):
     """Two --manual-seed flags must not be merged into one layout."""
 
@@ -211,6 +244,41 @@ def test_tkcc_expert_parallel_folds_into_vllm_dp_world():
         "data_parallel_size": 16,
         "enable_expert_parallel": True,
     }
+
+
+def test_tkcc_seed_equal_to_baseline_is_dropped():
+    """A TP1 start legalises to the frozen baseline; re-measuring it is waste."""
+
+    frozen = {"tensor_parallel_size": 1, "max_num_seqs": 1}
+    config = EvolutionConfig(
+        model="tiny",
+        baseline={"knobs": dict(frozen)},
+        proposals=[],
+        model_spec=builtin_model_spec("qwen3.8-27b"),
+        gpus=1,
+        max_candidates=8,
+        explores=1,
+    )
+    seeds = build_candidates(config)
+    assert seeds, "dropping the duplicate must not remove every candidate"
+    assert all(seed.knobs != frozen for seed in seeds)
+    assert all(
+        seed.origin != "tkcc" or seed.knobs.get("tensor_parallel_size") != 1
+        for seed in seeds
+    )
+
+
+def test_cli_offers_every_serving_spec():
+    """argparse choices must not drift from the specs the loader accepts."""
+
+    from evoserve.cli import main
+    from evoserve.serving.model_spec import BUILTIN_SERVING_SPECS
+
+    with pytest.raises(SystemExit) as exc:
+        main(["evolve", "--model", "tiny", "--baseline", "missing.json", "--builtin-model", "__probe__"])
+    assert exc.value.code == 2
+    for key in BUILTIN_SERVING_SPECS:
+        assert builtin_model_spec(key).name
 
 
 def _run_scripted(tmp_path, monkeypatch, schedule, *, experience=None):

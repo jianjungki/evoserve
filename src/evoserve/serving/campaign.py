@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..contracts import ReceiptSigner
+from .evolution import merge_knobs
 from .verify import ServingVerifier, campaign_decision
-from .vllm import DisplayNameServer, ServingReceipt, VLLMBackend
+from .vllm import DisplayNameServer, ServingError, ServingReceipt, VLLMBackend
 
 
 @dataclasses.dataclass(frozen=True)
@@ -62,16 +63,37 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
         raise ValueError(f"baseline receipt rejected: {base_check.reason}")
 
     results = []
-    for knobs in config.candidates:
+    for candidate in config.candidates:
+        # A candidate is an *edit* to the baseline launch, not a whole command.
+        # Without this, every candidate silently dropped baseline settings such
+        # as ``language_model_only`` or ``served_model_name``.
+        knobs = merge_knobs(baseline_receipt.get("knobs") or {}, candidate)
         receipts: list[ServingReceipt] = []
         verifications = []
-        for _ in range(config.repeats):
-            receipt = backend.run(
-                knobs,
-                num_prompts=config.num_prompts,
-                input_len=config.input_len,
-                output_len=config.output_len,
+        try:
+            for _ in range(config.repeats):
+                receipt = backend.run(
+                    knobs,
+                    num_prompts=config.num_prompts,
+                    input_len=config.input_len,
+                    output_len=config.output_len,
+                )
+                receipts.append(receipt)
+        except ServingError as exc:
+            # A launch that cannot come up (OOM, unsupported flag) is a measured
+            # outcome. Reporting it must not discard the other arms' receipts.
+            results.append(
+                {
+                    "knobs": dict(knobs),
+                    "verified": False,
+                    "verifications": [],
+                    "receipts": [],
+                    "decision": {"promote": False, "reason": f"launch failed: {exc}"},
+                    "error": str(exc),
+                }
             )
+            continue
+        for receipt in receipts:
             verify = ServingVerifier(
                 model=config.model,
                 expected_knobs=knobs,
@@ -83,7 +105,6 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
                 signer=signer,
                 baseline=baseline_receipt,
             ).verify(receipt.receipt)
-            receipts.append(receipt)
             verifications.append(verify.to_dict())
         decision = campaign_decision(
             [r.receipt for r in receipts],

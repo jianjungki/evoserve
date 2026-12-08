@@ -38,6 +38,30 @@ BUILTIN_SERVING_SPECS: dict[str, ModelSpec] = {
         bytes_per_weight=2.0,
         bytes_per_kv=2.0,
     ),
+    # Qwen3.8-27B ships as an FP8 (e4m3, 128x128 block) VLM that vLLM loads
+    # through its ``Qwen3_5ForConditionalGeneration`` family (the same hybrid
+    # hybrid GDN/full-attention family as the 9B: 64 layers, three
+    # linear_attention layers per one full_attention layer (48 GDN + 16 full),
+    # 24 heads / 4 KV heads / head_dim 256.  Only the 16 full-attention layers
+    # keep a KV cache, and FP8 weights are one byte each, so the generic
+    # "layers x KV" estimate has to be replaced by a full-attention count.
+    "qwen3.8-27b": ModelSpec(
+        name="Qwen3.8-27B-FP8",
+        layers=64,
+        hidden=5120,
+        ffn=17408,
+        vocab=248320,
+        params_b=27.0,
+        active_params_b=27.0,
+        experts=0,
+        top_k=0,
+        heads=24,
+        kv_heads=4,
+        sliding_window=4096,
+        global_layers=16,
+        bytes_per_weight=1.0,
+        bytes_per_kv=2.0,
+    ),
 }
 
 # Layouts that have been checked against Qwen3.5's 16 attention heads and the
@@ -48,6 +72,14 @@ SAFE_STARTS: dict[str, tuple[ParallelConfig, ...]] = {
         ParallelConfig(tp=1, ep=1, dp=1),
         ParallelConfig(tp=2, ep=1, dp=1),
         ParallelConfig(tp=1, ep=1, dp=2),
+    ),
+    # 24 attention heads are divisible by TP=1/2/4/8; 27 GiB of FP8 weights
+    # leave little room for KV on one 46 GiB L20, so TP2 is a legal fallback
+    # rather than the default.  Every start is still measured on the real card.
+    "qwen3.8-27b": (
+        ParallelConfig(tp=1, ep=1, dp=1),
+        ParallelConfig(tp=2, ep=1, dp=1),
+        ParallelConfig(tp=4, ep=1, dp=1),
     ),
 }
 
@@ -143,7 +175,15 @@ def builtin_model_spec(key: str) -> ModelSpec:
 def safe_starts(key: str) -> tuple[ParallelConfig, ...]:
     """Verified-by-hand seed layouts for hybrid-attention or off-table models."""
 
-    return SAFE_STARTS.get(key, ())
+    exact = SAFE_STARTS.get(key)
+    if exact:
+        return exact
+    # ``safe_starts`` is called with the spec name, which may carry a precision
+    # suffix ("qwen3.8-27b-fp8") that the short key does not.
+    for name, starts in SAFE_STARTS.items():
+        if key.startswith(name):
+            return starts
+    return ()
 
 
 def layout_to_knobs(layout: ParallelConfig, spec: ModelSpec) -> dict[str, Any]:

@@ -18,7 +18,10 @@ Nothing in this path is simulated.
 | `tools/build_image.sh`, `tools/push_image.sh` | Build/push to `test-harbor.vzoom.com` |
 | `tools/harbor_setup.sh` | Restores the WSL route + `/etc/hosts` entry and logs in |
 | `tools/show_campaign.py` | Human-readable summary of `evolve_campaign.json` |
+| `tools/plot_campaign.py` | Plots throughput/latency/Pareto panels from `evolve`, `serve`, or both |
 | `tools/promote_baseline.py` | Re-roots the next round on a promoted receipt |
+| `proposals-27b.json` | Hand-written 27B candidates (batching, MTP, CUDA Graph) |
+| `candidates-27b-r2.json` | Round-2 `serve --candidate-json` combinations |
 
 ## 1. Build and push the image
 
@@ -37,7 +40,7 @@ wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infr
 Credentials are read from `~/.evoserve_deploy_env` in WSL (`SUDO_PASS`,
 `HARBOR_USER`, `HARBOR_PASS`), so no password is committed to the repo.
 The image tag is the `VERSION` default in `build_image.sh` / `push_image.sh`
-(`0.1.7`); change both defaults and the tag in `k8s.yaml` together.
+(`0.1.8`); change both defaults and the tag in `k8s.yaml` together.
 
 ## 2. Why this base image
 
@@ -55,10 +58,18 @@ Two defects in that base have to be repaired in the Dockerfile:
 
 ## 3. Stage the model
 
-`model-copy.yaml` copies the weights from `ai-services/qwen35-9b-models`
-(RWO, pinned to `k8s-node01`) to `ai-services/evoserve-juicefs` (RWX JuiceFS),
-under the `models/qwen35-9b` prefix. The Job mounts the JuiceFS root at
-`/models` with `subPath: models`, so in-pod the path is `/models/qwen35-9b`.
+`model-copy.yaml` stages the 9B weights from `ai-services/qwen35-9b-models`
+(RWO, pinned to `k8s-node01`) onto `ai-services/evoserve-juicefs` (RWX
+JuiceFS) under `models/qwen35-9b`, giving the in-pod path `/models/qwen35-9b`.
+The 27B campaign instead uses `models/default/Qwen3.8-27B-FP8`, which was
+already on that volume.
+
+The 27B directory is **not self-contained**: its 66 `layers-N.safetensors`
+files are absolute symlinks into `/mnt/jfs/juicefs-bucket/repos/f9/cd/...`. The
+PVC therefore has to be mounted **twice** — its root at `/mnt/jfs` so the links
+resolve, and `subPath: models` at `/models` for the readable path. Mounting only
+`/models` leaves every shard dangling, which is why the Job, the debug pod and
+the smoke test all carry both mounts.
 
 The campaign runs on **node190** (40× L20, 46 GiB each). The 24 GiB 4090 on
 `k8s-node01` cannot hold a 9B bf16 model plus KV cache, and node01's one
@@ -95,15 +106,15 @@ A completed pod cannot be `exec`'d, so use the debug pod that mounts `/work`:
 kubectl apply -f deploy/debug-pod.yaml
 kubectl exec -n ai-services evoserve-debug -- \
   /opt/vllm/bin/python /opt/evoserve/deploy/tools/show_campaign.py \
-  /work/results/evolve-002/evolve_campaign.json
+  /work/results/evolve-004/evolve_campaign.json
 ```
 
 Or copy the JSON out and run the same script locally:
 
 ```powershell
-kubectl cp ai-services/evoserve-debug:/work/results/evolve-002/evolve_campaign.json `
-  results/k8s-evolve-002/evolve_campaign.json
-.\.venv\Scripts\python.exe deploy\tools\show_campaign.py results\k8s-evolve-002\evolve_campaign.json
+kubectl cp ai-services/evoserve-debug:/work/results/evolve-004/evolve_campaign.json `
+  results/k8s-evolve-004/evolve_campaign.json
+.\.venv\Scripts\python.exe deploy\tools\show_campaign.py results\k8s-evolve-004\evolve_campaign.json
 ```
 
 ## 6. How a promotion is decided

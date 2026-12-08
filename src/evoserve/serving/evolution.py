@@ -202,12 +202,20 @@ def validate_candidate_layout(config: EvolutionConfig, knobs: Mapping[str, Any],
             )
 
 
-def _dedupe(seeds: Sequence[CandidateSeed]) -> list[CandidateSeed]:
+def _dedupe(seeds: Sequence[CandidateSeed], *, baseline: Mapping[str, Any] | None = None) -> list[CandidateSeed]:
+    """Drop repeated candidates, and any candidate identical to the baseline.
+
+    A TKCC start can legalise to exactly the frozen baseline (TP1 on one GPU).
+    Spending a multi-minute server launch to re-measure the baseline under a
+    different name yields no information and displaces a real arm.
+    """
+
     out: list[CandidateSeed] = []
     seen: set[str] = set()
+    frozen = digest(dict(baseline)) if baseline is not None else None
     for seed in seeds:
         key = digest(seed.knobs)
-        if key in seen:
+        if key in seen or (frozen is not None and key == frozen):
             continue
         seen.add(key)
         out.append(seed)
@@ -218,9 +226,13 @@ def _exploration_knobs(baseline: Mapping[str, Any], existing: Sequence[Mapping[s
     """Cheap, legal knob edits that are not already covered by another start."""
 
     options: list[dict[str, Any]] = []
-    if not baseline.get("enable_prefix_caching"):
+    # vLLM 0.35 turns prefix caching and chunked prefill on by default, so an
+    # explicit ``True`` is a no-op.  Only propose the flag when the frozen
+    # baseline disabled it; otherwise the "exploration" arm re-measures the
+    # baseline under a different name and dilutes the budget.
+    if baseline.get("enable_prefix_caching") is False:
         options.append({"enable_prefix_caching": True})
-    if not baseline.get("enable_chunked_prefill"):
+    if baseline.get("enable_chunked_prefill") is False:
         options.append({"enable_chunked_prefill": True})
     # Scaling the batch beyond the measured baseline risks an OOM on a card that
     # only just holds the weights. A doubled batch is the only size explored;
@@ -263,11 +275,19 @@ def build_candidates(config: EvolutionConfig) -> list[CandidateSeed]:
                 "raise --gpus, choose a larger-memory SKU, or omit the model spec "
                 "to run agent/exploration candidates only"
             )
+        baseline_parallel = {key: baseline_knobs.get(key, 1 if key != "enable_expert_parallel" else False) for key in PARALLEL_KEYS}
+        skipped = 0
         for index, start in enumerate(starts):
             knobs = merge_knobs(baseline_knobs, start["knobs"])
+            if all(knobs.get(key, 1 if key != "enable_expert_parallel" else False) == baseline_parallel[key] for key in PARALLEL_KEYS):
+                # TKCC is a *parallelism* search: a start that legalises to the
+                # baseline layout measures nothing new about parallelism, and
+                # each measurement costs a full server launch.
+                skipped += 1
+                continue
             seeds.append(
                 CandidateSeed(
-                    candidate_id=f"tkcc-{index + 1}-{start['layout']}",
+                    candidate_id=f"tkcc-{index + 1 - skipped}-{start['layout']}",
                     knobs=knobs,
                     origin="tkcc",
                     hypothesis="TKCC TPM ranking start; measure whether the estimate transfers to vLLM",
@@ -300,7 +320,7 @@ def build_candidates(config: EvolutionConfig) -> list[CandidateSeed]:
                 features=features_for(knobs, baseline_knobs),
             )
         )
-    seeds = _dedupe(seeds)
+    seeds = _dedupe(seeds, baseline=baseline_knobs)
     for seed in seeds:
         try:
             candidate_args(seed.knobs)

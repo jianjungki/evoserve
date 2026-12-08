@@ -33,6 +33,23 @@ def test_unknown_knob_is_rejected():
         candidate_args({"made_up_knob": 1})
 
 
+def test_speculative_config_is_emitted_as_json():
+    args = candidate_args(
+        {"speculative_config": {"method": "mtp", "num_speculative_tokens": 2}}
+    )
+    assert args[0] == "--speculative-config"
+    # vLLM parses this argument with json.loads; a Python repr would be invalid.
+    assert json.loads(args[1]) == {"method": "mtp", "num_speculative_tokens": 2}
+    assert " " not in args[1]
+
+
+def test_performance_mode_is_forwarded():
+    assert candidate_args({"performance_mode": "throughput"}) == [
+        "--performance-mode",
+        "throughput",
+    ]
+
+
 def test_omni_requires_explicit_flag():
     backend = VLLMBackend(model="Qwen/Qwen3-Omni-30B-A3B")
     assert is_omni_model("Qwen/Qwen3-Omni-30B-A3B")
@@ -245,6 +262,68 @@ def test_persistent_signer_is_stable(tmp_path):
     receipt = first.sign({"schema": "x"})
     assert second.verify(receipt)
     assert first.key_id == second.key_id
+
+
+def test_campaign_candidate_inherits_baseline_knobs(tmp_path):
+    """A candidate edits the baseline launch; it does not replace it."""
+
+    signer = ReceiptSigner()
+    base = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {"language_model_only": True, "served_model_name": "tiny-served"},
+        num_prompts=4,
+        input_len=8,
+        output_len=4,
+    )
+    config = CampaignConfig(
+        model="tiny",
+        baseline=base.receipt,
+        candidates=[{"max_num_seqs": 8}],
+        num_prompts=4,
+        input_len=8,
+        output_len=4,
+        repeats=2,
+        launcher=("mock",),
+        out=tmp_path / "out",
+    )
+    payload = run_campaign(config, signer=signer)
+    knobs = payload["candidates"][0]["knobs"]
+    assert knobs["language_model_only"] is True
+    assert knobs["served_model_name"] == "tiny-served"
+    assert knobs["max_num_seqs"] == 8
+
+
+def test_campaign_records_launch_failure_without_losing_other_arms(tmp_path, monkeypatch):
+    signer = ReceiptSigner()
+    base = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
+        {}, num_prompts=4, input_len=8, output_len=4
+    )
+    config = CampaignConfig(
+        model="tiny",
+        baseline=base.receipt,
+        candidates=[{"max_num_seqs": 2}, {"max_num_seqs": 8}],
+        num_prompts=4,
+        input_len=8,
+        output_len=4,
+        repeats=2,
+        launcher=("mock",),
+        out=tmp_path / "out",
+    )
+    from evoserve.serving import campaign as campaign_module
+
+    original = campaign_module.VLLMBackend.run
+
+    def flaky(backend, knobs, **kwargs):
+        if knobs.get("max_num_seqs") == 2:
+            from evoserve.serving.vllm import ServingError
+
+            raise ServingError("simulated OOM")
+        return original(backend, knobs, **kwargs)
+
+    monkeypatch.setattr(campaign_module.VLLMBackend, "run", flaky)
+    payload = run_campaign(config, signer=signer)
+    assert len(payload["candidates"]) == 2
+    assert "simulated OOM" in payload["candidates"][0]["decision"]["reason"]
+    assert payload["candidates"][1]["receipts"]
 
 
 def test_campaign_requires_persistent_signer(tmp_path):

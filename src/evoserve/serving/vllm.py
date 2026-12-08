@@ -96,6 +96,12 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         "quantization": "--quantization",
         "dtype": "--dtype",
         "served_model_name": "--served-model-name",
+        "performance_mode": "--performance-mode",
+    }
+    # Flags whose value is a JSON object rather than a scalar. vLLM parses this
+    # argument with ``json.loads``, so a Python ``repr`` would be rejected.
+    json_flags = {
+        "speculative_config": "--speculative-config",
     }
     flags = {
         "enforce_eager": "--enforce-eager",
@@ -110,6 +116,9 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         if key in flags:
             if value:
                 args.append(flags[key])
+            continue
+        if key in json_flags:
+            args.extend([json_flags[key], json.dumps(value, separators=(",", ":"))])
             continue
         if key not in allowed:
             raise ValueError(f"unsupported vLLM candidate knob: {key}")

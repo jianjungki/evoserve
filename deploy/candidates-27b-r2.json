@@ -1,0 +1,19 @@
+[
+  {
+    "max_num_seqs": 8,
+    "enforce_eager": false
+  },
+  {
+    "max_num_seqs": 8,
+    "enforce_eager": false,
+    "speculative_config": {"method": "mtp", "num_speculative_tokens": 2}
+  },
+  {
+    "max_num_seqs": 8,
+    "speculative_config": {"method": "mtp", "num_speculative_tokens": 2}
+  },
+  {
+    "max_num_seqs": 6,
+    "enforce_eager": false
+  }
+]

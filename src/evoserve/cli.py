@@ -62,16 +62,14 @@ def main(argv: list[str] | None = None) -> int:
         help="external agent command; receives --context PATH and prints proposal JSON",
     )
     evolve.add_argument("--model-spec-json", type=Path, help="explicit ModelSpec JSON for TKCC seeds")
+    # Derived from what the model layer actually knows, so a new spec cannot be
+    # offered by argparse but rejected at load time (or vice versa).
+    from .serving.model_spec import BUILTIN_SERVING_SPECS
+    from .tkcc.cost_model import MODELS as PAPER_MODELS
+
     evolve.add_argument(
         "--builtin-model",
-        choices=[
-            "qwen3.5-9b",
-            "llama-1b",
-            "glm-5.3",
-            "kimi-k3",
-            "m3.1-flash",
-            "deepseek-v4.1-flash",
-        ],
+        choices=sorted(set(PAPER_MODELS) | set(BUILTIN_SERVING_SPECS)),
         help="use a paper ModelSpec instead of --model-spec-json",
     )
     evolve.add_argument("--gpus", type=int, default=8)

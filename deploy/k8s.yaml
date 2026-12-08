@@ -1,8 +1,8 @@
-# The 19 GiB Qwen3.5-9B weights are staged on ai-services/evoserve-juicefs
-# (RWX) by deploy/model-copy.yaml, from the read-only source PVC on node01.
-# The campaign itself runs on node190's 46 GiB L20 cards: a 24 GiB 4090 leaves
-# no KV-cache headroom for a 9B bf16 model, and node01 exposes one schedulable
-# GPU that the live qwen35-9b deployment already holds.
+# The 28.75 GiB Qwen3.8-27B-FP8 weights live on ai-services/evoserve-juicefs
+# (RWX) under models/default/. Its 66 shard files are symlinks into
+# /mnt/jfs/juicefs-bucket, so the PVC root must be mounted at /mnt/jfs for the
+# links to resolve; /models is a second mount of the same PVC at subPath models.
+# The campaign runs on node190's 46 GiB L20 cards.
 #
 # Storage: results go to longhorn so receipts survive pod exit and can be read
 # with `kubectl exec`/`kubectl cp` (see deploy/README.md).
@@ -40,14 +40,20 @@ spec:
         gpu-group: L20
       containers:
         - name: runner
-          image: test-harbor.vzoom.com/library/evoserve:0.1.7
+          image: test-harbor.vzoom.com/library/evoserve:0.1.10
           imagePullPolicy: IfNotPresent
           command: ["bash", "/opt/evoserve/deploy/run-evolve.sh"]
           env:
             - name: MODEL_PATH
-              value: /models/qwen35-9b
+              value: /models/default/Qwen3.8-27B-FP8
+            - name: SERVED_NAME
+              value: Qwen/Qwen3.8-27B-FP8
+            - name: BUILTIN_MODEL
+              value: qwen3.8-27b
             - name: OUT
-              value: /work/results/evolve-003
+              value: /work/results/evolve-004
+            - name: PROPOSALS
+              value: /opt/evoserve/deploy/proposals-27b.json
             - name: PROMPTS
               value: "16"
             - name: INPUT_LEN
@@ -70,6 +76,8 @@ spec:
               value: "4096"
             - name: GPU_MEM_UTIL
               value: "0.90"
+            - name: BASE_TP
+              value: "1"
           resources:
             limits:
               cpu: "8"
@@ -84,6 +92,9 @@ spec:
               nvidia.com/gpucores: "100"
               nvidia.com/gpumem: "44000"
           volumeMounts:
+            - name: models
+              mountPath: /mnt/jfs
+              readOnly: true
             - name: models
               mountPath: /models
               readOnly: true
