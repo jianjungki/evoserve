@@ -101,7 +101,7 @@ pip install -e ".[dev]"
 # If your mirror cannot resolve setuptools during the build, use:
 # pip install --no-build-isolation -e ".[dev]"
 
-pytest -q                 # 48 tests: verifier, models, cost model, engine, search, vLLM backend, EvoServe loop
+pytest -q                 # 54 tests: verifier, models, cost model, engine, search, vLLM backend, EvoServe loop
 evoserve run              # ~3 min CPU; writes results/*.json and results/*.png
 ```
 
