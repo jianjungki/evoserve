@@ -6,3 +6,10 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 sed -i 's/\r$//' "$HERE"/*.sh "$HERE"/../run-evolve.sh
 echo "normalized shell scripts in $HERE"
+
+if [ "${1:-}" = "--check" ]; then
+  for script in "$HERE"/*.sh "$HERE"/../run-evolve.sh; do
+    bash -n "$script"
+  done
+  echo "all shell scripts parse"
+fi
