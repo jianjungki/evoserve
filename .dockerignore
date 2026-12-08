@@ -1,0 +1,11 @@
+.git
+.venv
+**/__pycache__
+*.pyc
+results
+results_smoke
+.pytest_cache
+docs
+tests
+.evoserve-harness-key
+.rsi-harness-key

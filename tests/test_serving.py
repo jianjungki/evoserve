@@ -70,6 +70,28 @@ def test_vllm_json_fields_are_parsed_like_v034():
     assert bench.e2els_s == (0.05, 0.06)
 
 
+def test_benchmark_without_mean_e2el_uses_latencies():
+    """vLLM 0.35 dropped ``mean_e2el_ms``; the receipt must still parse."""
+
+    payload = {
+        "duration": 4.0,
+        "completed": 2,
+        "failed": 0,
+        "total_input_tokens": 100,
+        "total_output_tokens": 20,
+        "request_throughput": 0.5,
+        "output_throughput": 5.0,
+        "mean_ttft_ms": 12.0,
+        "mean_tpot_ms": 3.0,
+        "ttfts": [10.0, 14.0],
+        "itls": [[2.0, 2.0], [3.0, 3.0, 3.0]],
+        "latencies": [0.05, 0.06],
+    }
+    bench = VLLMBenchmark.from_json(payload)
+    assert bench.mean_e2el_ms == 55.0
+    assert bench.e2els_s == (0.05, 0.06)
+
+
 def test_mock_backend_cannot_pass_real_verification(tmp_path):
     signer = ReceiptSigner()
     receipt = DisplayNameServer(model="tiny", log_dir=tmp_path / "logs", signer=signer).run(
@@ -141,6 +163,56 @@ def test_gain_below_noise_does_not_promote():
     ]
     decision = campaign_decision(receipts, baseline=baseline, min_relative_gain=0.02)
     assert not decision["promote"]
+
+
+def _rows(*, tpot, ttft, tps, n=3):
+    return [
+        {
+            "knobs": {},
+            "benchmark": {
+                "mean_tpot_ms": tpot,
+                "mean_ttft_ms": ttft,
+                "output_throughput": tps,
+                "itls": [[tpot / 1000.0] * 4],
+            },
+        }
+        for _ in range(n)
+    ]
+
+
+def test_batching_promotes_on_throughput_not_tpot():
+    """max_num_seqs doubles throughput for ~3% TPOT: it must still promote."""
+
+    baseline = {
+        "benchmark": {
+            "mean_tpot_ms": 29.0,
+            "mean_ttft_ms": 14500.0,
+            "output_throughput": 33.4,
+        }
+    }
+    decision = campaign_decision(
+        _rows(tpot=29.9, ttft=7200.0, tps=63.5), baseline=baseline, min_relative_gain=0.02
+    )
+    assert decision["promote"]
+    assert decision["objective"] == "throughput"
+    assert decision["throughput_gain"] > 0.8
+    assert decision["tpot_gain"] < 0.05
+    assert "throughput" in decision["reason"]
+
+
+def test_throughput_cannot_buy_a_latency_blowup():
+    baseline = {
+        "benchmark": {
+            "mean_tpot_ms": 29.0,
+            "mean_ttft_ms": 14500.0,
+            "output_throughput": 33.4,
+        }
+    }
+    decision = campaign_decision(
+        _rows(tpot=40.0, ttft=7200.0, tps=90.0), baseline=baseline, min_relative_gain=0.02
+    )
+    assert not decision["promote"]
+    assert "TPOT" in decision["reason"]
 
 
 def test_end_to_end_mock_campaign(tmp_path):

@@ -1,0 +1,131 @@
+# Deploying EvoServe on Kubernetes
+
+This directory runs one **real** RISE campaign: `vllm serve` loads the model,
+`vllm bench serve` measures it, and EvoServe promotes a candidate only when a
+repeated median gain clears the noise gate and a fresh-process retest agrees.
+Nothing in this path is simulated.
+
+## What is here
+
+| File | Purpose |
+| :--- | :--- |
+| `Dockerfile` | Builds the campaign image on top of the cluster's runnable vLLM wheel |
+| `run-evolve.sh` | In-pod entrypoint: signed baseline, then the evolve loop |
+| `k8s.yaml` | `evoserve-evolve` Job (1 L20) + results PVC |
+| `model-copy.yaml` | Stages the 9B weights from node01's RWO PVC onto shared JuiceFS |
+| `debug-pod.yaml` | GPU-less pod that mounts `/work` to read results after a Job exits |
+| `tools/normalize.sh` | Strips CRLF from the shell scripts before they run |
+| `tools/build_image.sh`, `tools/push_image.sh` | Build/push to `test-harbor.vzoom.com` |
+| `tools/harbor_setup.sh` | Restores the WSL route + `/etc/hosts` entry and logs in |
+| `tools/show_campaign.py` | Human-readable summary of `evolve_campaign.json` |
+
+## 1. Build and push the image
+
+The outer shell here is PowerShell; Docker runs in WSL.
+
+```powershell
+# Normalize line endings first: apply_patch writes CRLF on this mounted drive,
+# and a CRLF shebang fails inside Linux.
+wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infrarsi-repro/deploy/tools/normalize.sh
+
+wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infrarsi-repro/deploy/tools/harbor_setup.sh
+wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infrarsi-repro/deploy/tools/build_image.sh
+wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infrarsi-repro/deploy/tools/push_image.sh
+```
+
+Credentials are read from `~/.evoserve_deploy_env` in WSL (`SUDO_PASS`,
+`HARBOR_USER`, `HARBOR_PASS`), so no password is committed to the repo.
+The image tag is the `VERSION` default in `build_image.sh` / `push_image.sh`
+(`0.1.7`); change both defaults and the tag in `k8s.yaml` together.
+
+## 2. Why this base image
+
+`FROM jianjungki/vllm:dsv41-flash-1017-b1517064a` is vLLM
+`0.35.0rc1.dev133+gf0f2effc1` / torch `2.14.0+cu132` / CUDA 13.2, which matches
+the node driver and registers `Qwen3_5ForConditionalGeneration` (the hybrid
+GDN + full-attention 9B model). The stock upstream image does not load it.
+
+Two defects in that base have to be repaired in the Dockerfile:
+
+- the venv ships without `pip`; use `pip --python /opt/vllm/bin/python`.
+- FlashInfer JIT-links sampling kernels against `-L<nvidia/cu13>/lib64` but the
+  wheel only ships `lib/`. Without the `lib64` symlink and an unversioned
+  `libcudart.so`, `vllm serve` dies during engine init.
+
+## 3. Stage the model
+
+`model-copy.yaml` copies the weights from `ai-services/qwen35-9b-models`
+(RWO, pinned to `k8s-node01`) to `ai-services/evoserve-juicefs` (RWX JuiceFS),
+under the `models/qwen35-9b` prefix. The Job mounts the JuiceFS root at
+`/models` with `subPath: models`, so in-pod the path is `/models/qwen35-9b`.
+
+The campaign runs on **node190** (40× L20, 46 GiB each). The 24 GiB 4090 on
+`k8s-node01` cannot hold a 9B bf16 model plus KV cache, and node01's one
+schedulable GPU is already held by the live `qwen35-9b` deployment.
+
+HAMI admits by vGPU memory, so a GPU request that omits `nvidia.com/gpumem`
+fails with `CardInsufficientMemory`. The Job requests
+`gpumem: "44000"` and `gpucores: "100"` alongside `gpu: "1"`.
+
+## 4. Run a campaign
+
+```powershell
+kubectl delete job evoserve-evolve -n ai-services --ignore-not-found
+kubectl apply -f deploy/k8s.yaml
+kubectl get pod -n ai-services -l app=evoserve -w
+```
+
+`run-evolve.sh` pins a 16-prompt / 512-in / 64-out workload, two repeats per
+candidate, and up to four candidates. On an L20 the baseline takes ~8 minutes
+(weight load from JuiceFS plus the first FlashInfer JIT); each candidate then
+takes 2–3 minutes and the final retest another pair of runs.
+
+The Job writes into `/work/results/evolve-NNN`:
+
+- `baseline.json` — signed baseline receipt and its verification;
+- `logs/<attempt>.log` — the full `vllm serve` log for every attempt;
+- `evolve_campaign.json` — candidates, receipts, decisions, final retest.
+
+## 5. Read the result
+
+A completed pod cannot be `exec`'d, so use the debug pod that mounts `/work`:
+
+```powershell
+kubectl apply -f deploy/debug-pod.yaml
+kubectl exec -n ai-services evoserve-debug -- \
+  /opt/vllm/bin/python /opt/evoserve/deploy/tools/show_campaign.py \
+  /work/results/evolve-002/evolve_campaign.json
+```
+
+Or copy the JSON out and run the same script locally:
+
+```powershell
+kubectl cp ai-services/evoserve-debug:/work/results/evolve-002/evolve_campaign.json `
+  results/k8s-evolve-002/evolve_campaign.json
+.\.venv\Scripts\python.exe deploy\tools\show_campaign.py results\k8s-evolve-002\evolve_campaign.json
+```
+
+## 6. How a promotion is decided
+
+A candidate is promoted only when all of the following hold:
+
+1. the baseline passed every always-on invariant;
+2. each repeat of the candidate is verified;
+3. the **median** over repeats beats `max(min_relative_gain, run_spread_cv)`;
+4. the gain is in throughput *or* TPOT, and neither the median TTFT nor the
+   median TPOT regresses past `max_ttft_regression`;
+5. a fresh process reproduces the gain on the final retest.
+
+Scoring only TPOT silently rejects batching: doubling `max_num_seqs` roughly
+doubles aggregate throughput while per-request TPOT moves a few percent. The
+decision therefore promotes on `max(tpot_gain, throughput_gain)` and records
+which objective moved.
+
+## 7. Choosing vLLM vs. vLLM-Omni
+
+This campaign uses upstream **vLLM**. It is the right engine for text LLMs and
+for the 9B hybrid-attention model, and every number here comes from its own
+benchmark. **vLLM-Omni** is an extension for multi-stage image/video/audio
+models, not a faster general replacement; a text benchmark cannot validate its
+multimodal output quality, so `evolve` refuses Omni models rather than promote
+one on a text-only gate. See [../docs/VLLM_BACKEND.md](../docs/VLLM_BACKEND.md).

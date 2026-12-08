@@ -30,7 +30,7 @@ from ..tkcc.cost_model import HARDWARE, ModelSpec
 from .model_spec import ModelSpecError, tkcc_starts
 from .proposals import AgentProposal
 from .verify import ServingVerifier, campaign_decision
-from .vllm import DisplayNameServer, VLLMBackend, candidate_args, is_omni_model
+from .vllm import DisplayNameServer, ServingError, VLLMBackend, candidate_args, is_omni_model
 
 
 PARALLEL_KEYS = (
@@ -222,10 +222,12 @@ def _exploration_knobs(baseline: Mapping[str, Any], existing: Sequence[Mapping[s
         options.append({"enable_prefix_caching": True})
     if not baseline.get("enable_chunked_prefill"):
         options.append({"enable_chunked_prefill": True})
-    if not baseline.get("max_num_seqs"):
-        options.append({"max_num_seqs": 256})
-    if not baseline.get("max_num_batched_tokens"):
-        options.append({"max_num_batched_tokens": 8192})
+    # Scaling the batch beyond the measured baseline risks an OOM on a card that
+    # only just holds the weights. A doubled batch is the only size explored;
+    # the candidate's own measurement (and the launch-failure path) decides it.
+    only_seq = int(baseline.get("max_num_seqs") or 0)
+    if only_seq > 0:
+        options.append({"max_num_seqs": only_seq * 2})
     if not baseline.get("gpu_memory_utilization"):
         options.append({"gpu_memory_utilization": 0.90})
     covered = {digest(merge_knobs(baseline, knobs)) for knobs in existing}
@@ -403,13 +405,29 @@ def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | N
             )
         seed = pending.pop(0)
         round_index += 1
-        receipts = backend.run_repeated(
-            seed.knobs,
-            repeats=config.repeats,
-            num_prompts=config.num_prompts,
-            input_len=config.input_len,
-            output_len=config.output_len,
-        )
+        try:
+            receipts = backend.run_repeated(
+                seed.knobs,
+                repeats=config.repeats,
+                num_prompts=config.num_prompts,
+                input_len=config.input_len,
+                output_len=config.output_len,
+            )
+        except ServingError as exc:
+            # A launch that cannot come up (OOM, unsupported flag for this build)
+            # is a measured outcome, not a crash: record it and keep searching.
+            measured.append(
+                {
+                    "candidate": seed.to_dict(),
+                    "verified": False,
+                    "verifications": [],
+                    "receipts": [],
+                    "decision": {"promote": False, "reason": f"launch failed: {exc}"},
+                    "model_updated": False,
+                    "error": str(exc),
+                }
+            )
+            continue
         verifications = [
             _verifier(config, seed.knobs, signer=signer, real=real, baseline=baseline).verify(receipt.receipt)
             for receipt in receipts
@@ -558,6 +576,7 @@ def config_from_cli(
     min_relative_gain: float = 0.02,
     max_ttft_regression: float = 0.20,
     max_candidates: int = 8,
+    explores: int = 1,
     launcher: str = "vllm",
     out: str | Path = "results/evolve",
     experience: str | Path | None = None,
@@ -581,6 +600,7 @@ def config_from_cli(
         min_relative_gain=min_relative_gain,
         max_ttft_regression=max_ttft_regression,
         max_candidates=max_candidates,
+        explores=explores,
         launcher=launch_prefix(launcher),
         out=Path(out),
         experience=Path(experience) if experience else None,

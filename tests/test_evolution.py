@@ -119,6 +119,61 @@ def test_proposal_file_and_external_command(tmp_path):
     assert proposals[0].knobs == {"max_num_seqs": 16}
 
 
+def test_each_manual_seed_becomes_its_own_candidate(monkeypatch, tmp_path):
+    """Two --manual-seed flags must not be merged into one layout."""
+
+    from evoserve import cli
+    from evoserve.serving.evolution import EvolutionConfig
+
+    captured = {}
+
+    def fake_config_from_cli(**kwargs):
+        captured.update(kwargs)
+        return EvolutionConfig(model="tiny", baseline={"knobs": {}}, out=tmp_path)
+
+    def fake_run(config, *, signer):
+        return {
+            "model": config.model,
+            "selected": None,
+            "promoted": False,
+            "promotion_reason": "test",
+            "out": str(tmp_path),
+        }
+
+    monkeypatch.setattr("evoserve.serving.evolution.config_from_cli", fake_config_from_cli)
+    monkeypatch.setattr("evoserve.serving.evolution.run_evolution_campaign", fake_run)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"knobs": {}, "benchmark": {}}), encoding="utf-8")
+
+    assert cli.main(
+        [
+            "evolve",
+            "--model",
+            "tiny",
+            "--baseline",
+            str(baseline),
+            "--manual-seed",
+            "enable_prefix_caching=true",
+            "--manual-seed",
+            "max_num_seqs=2",
+            "--out",
+            str(tmp_path / "out"),
+            "--key",
+            str(tmp_path / "key"),
+        ]
+    ) == 0
+    proposals = captured["proposals"]
+    assert len(proposals) == 2
+    assert {p.proposal_id for p in proposals} == {
+        "manual-seed-enable-prefix-caching-true",
+        "manual-seed-max-num-seqs-2",
+    }
+    assert [p.knobs for p in proposals] == [
+        {"enable_prefix_caching": True},
+        {"max_num_seqs": 2},
+    ]
+
+
 def test_tkcc_multistart_prefers_agent_then_tpm():
     from evoserve.serving.proposals import AgentProposal
 

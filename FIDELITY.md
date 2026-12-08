@@ -1,8 +1,11 @@
 # Fidelity: what is reproduced, what is simulated
 
-EvoServe's algorithmic core is an **independent reproduction of the two papers**. It was built and run on a
-machine with no NVIDIA GPU, so it cannot measure real H100/H200/B200 kernels.
-The honest boundary is below.
+EvoServe's algorithmic core is an **independent reproduction of the two papers**.
+The paper tables below were produced by a calibrated CPU simulator on a machine
+with no NVIDIA GPU, so they cannot measure real H100/H200/B200 kernels. Separately,
+the `serving` package drives a real vLLM server, and it has been run end to end on
+a real GPU cluster; those measurements are labelled as such and are never mixed
+with the simulated tables. The honest boundary is below.
 
 ## Fully reproduced (real code, deterministic)
 
@@ -38,6 +41,31 @@ The simulator is intentionally transparent: all coefficients live in
 `infrarsi/sim.py` (`WORKLOADS`) and `tkcc/loop.py` (`STOCK_TPS`, `proposal_gain`).
 Every reported number is computed by the search loop at runtime — no row of a
 paper table is copied into a result.
+
+## Measured on real hardware (not simulated)
+
+`deploy/` runs the serving loop on a Kubernetes cluster with a real
+`vllm serve` process and vLLM's own benchmark. The model is Qwen3.5-9B
+(hybrid GDN + full attention, bf16) on **one NVIDIA L20 (46 GiB)**. Every
+number below is a median over repeated runs, read from signed receipts.
+
+| Run | Baseline | Winner | Result |
+| :--- | :--- | :--- | :--- |
+| Campaign #1 (`results/k8s-evolve-001`) | 33.45 tok/s, TTFT 14.5 s, TPOT 28.9 ms | none | **Negative result.** The old decision scored TPOT only, so `max_num_seqs=2` (which doubled throughput) was rejected at −3.3%. Evidence kept as-is. |
+| Campaign #2 (`results/k8s-evolve-002`) | 33.71 tok/s, TTFT 14.3 s, TPOT 28.7 ms | `max_num_seqs=2` | **Promoted.** Search median +85.2% throughput (62.4 tok/s), TTFT halved to 7.4 s, TPOT +6% (inside the 20% guardrail); a fresh-process retest reproduced +83.8% (62.0 tok/s). 16/16 requests completed in every run. |
+| Campaign #3 (`results/k8s-evolve-003`) | 33.27 tok/s, TTFT 14.5 s, TPOT 29.1 ms | `max_num_seqs=2` | **Promoted, hardware recorded as L20.** Search median +87.3% throughput (62.3 tok/s), TTFT 7.4 s, TPOT +5%; fresh-process retest reproduced +89.7% (63.1 tok/s). This is the authoritative run for the hardware label. |
+
+What this does and does not establish:
+
+- It establishes that the full path works on hardware — launch, measure, verify,
+  noise-gate, select, and reproduce in a fresh process — and that concurrency
+  (not a compile trick) is what wins on a single card for this workload.
+- It does **not** establish the papers' training speedups, multi-chip layout
+  gains, TKCC hot reload, or Omni quality. Those remain simulated or unclaimed.
+- Campaign #3 records `hardware: L20`; campaigns #1–#2 were labelled `H100` (the
+  cost-model SKU). Their serving measurements are unaffected, but the label was
+  wrong, so #3 is the run to cite. The CLI now derives its choices from
+  `HARDWARE`, and a test fails if a SKU is added there but rejected by argparse.
 
 ## Not reproduced (requires hardware)
 

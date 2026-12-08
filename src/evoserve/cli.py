@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from .experiments import run_all
+from .tkcc.cost_model import HARDWARE
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,17 +51,35 @@ def main(argv: list[str] | None = None) -> int:
     evolve.add_argument("--baseline", required=True, help="signed baseline receipt JSON")
     evolve.add_argument("--proposals", type=Path, help="JSON list of external agent proposals")
     evolve.add_argument(
+        "--manual-seed",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="repeatable explicit legal seed layout; used instead of TKCC's automatic starts",
+    )
+    evolve.add_argument(
         "--proposal-command",
         help="external agent command; receives --context PATH and prints proposal JSON",
     )
     evolve.add_argument("--model-spec-json", type=Path, help="explicit ModelSpec JSON for TKCC seeds")
     evolve.add_argument(
         "--builtin-model",
-        choices=["llama-1b", "glm-5.3", "kimi-k3", "m3.1-flash", "deepseek-v4.1-flash"],
+        choices=[
+            "qwen3.5-9b",
+            "llama-1b",
+            "glm-5.3",
+            "kimi-k3",
+            "m3.1-flash",
+            "deepseek-v4.1-flash",
+        ],
         help="use a paper ModelSpec instead of --model-spec-json",
     )
     evolve.add_argument("--gpus", type=int, default=8)
-    evolve.add_argument("--hardware", choices=["H100", "B200", "GB300"], default="H100")
+    # Keep this list derived from the cost model so a new SKU cannot be
+    # offered by the model layer and rejected by argparse.
+    evolve.add_argument(
+        "--hardware", choices=sorted(HARDWARE), default="H100"
+    )
     evolve.add_argument("--num-prompts", type=int, default=128)
     evolve.add_argument("--input-len", type=int, default=1024)
     evolve.add_argument("--output-len", type=int, default=128)
@@ -70,6 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     evolve.add_argument("--min-relative-gain", type=float, default=0.02)
     evolve.add_argument("--max-ttft-regression", type=float, default=0.20)
     evolve.add_argument("--max-candidates", type=int, default=8)
+    evolve.add_argument(
+        "--explores",
+        type=int,
+        default=1,
+        help="number of free exploration knob edits to add when no seed is given",
+    )
     evolve.add_argument("--launcher", default="vllm", help="vllm executable or 'mock'")
     evolve.add_argument("--out", default="results/evolve")
     evolve.add_argument("--experience", type=Path, help="persistent ExperienceBank JSON")
@@ -120,12 +145,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "evolve":
         from .serving.model_spec import ModelSpecError, builtin_model_spec, load_model_spec
-        from .serving.proposals import ProposalError, load_proposals, run_proposal_command
+        from .serving.proposals import AgentProposal, ProposalError, load_proposals, run_proposal_command
         from .serving.evolution import EvolutionCampaignError, config_from_cli, run_evolution_campaign
         from .serving.vllm import load_signer
 
         try:
             proposals = load_proposals(args.proposals) if args.proposals else []
+            if args.manual_seed:
+                # Each --manual-seed is a separate candidate, so it gets its
+                # own id. Merging them into one proposal would silently and
+                # them into a layout the operator never asked for and would
+                # collapse every seed into a single campaign arm.
+                for item in args.manual_seed:
+                    proposals.append(
+                        AgentProposal(
+                            proposal_id=f"manual-seed-{_seed_slug(item)}",
+                            knobs=_parse_manual_seed([item]),
+                            hypothesis=f"explicit operator seed: {item}",
+                            source="manual",
+                        )
+                    )
             if args.proposal_command:
                 proposals.extend(
                     run_proposal_command(
@@ -162,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 min_relative_gain=args.min_relative_gain,
                 max_ttft_regression=args.max_ttft_regression,
                 max_candidates=args.max_candidates,
+                explores=args.explores,
                 launcher=args.launcher,
                 out=args.out,
                 experience=args.experience,
@@ -194,17 +234,27 @@ def _parse_candidates(values: list[str], path: Path | None) -> list[dict]:
             raise SystemExit("--candidate-json must contain a JSON list of objects")
         candidates.extend(dict(item) for item in payload)
     if values:
-        merged: dict = {}
-        for item in values:
-            if "=" not in item:
-                raise SystemExit(f"--candidate expects KEY=VALUE, got {item!r}")
-            key, raw = item.split("=", 1)
-            try:
-                merged[key] = json.loads(raw)
-            except json.JSONDecodeError:
-                merged[key] = raw
-        candidates.append(merged)
+        candidates.append(_parse_manual_seed(values))
     return candidates
+
+
+def _parse_manual_seed(values: list[str]) -> dict:
+    merged: dict = {}
+    for item in values:
+        if "=" not in item:
+            raise SystemExit(f"expected KEY=VALUE, got {item!r}")
+        key, raw = item.split("=", 1)
+        try:
+            merged[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            merged[key] = raw
+    return merged
+
+
+def _seed_slug(item: str) -> str:
+    key, _, raw = item.partition("=")
+    slug = "".join(ch if ch.isalnum() else "-" for ch in f"{key}-{raw}").strip("-")
+    return slug or "seed"
 
 
 if __name__ == "__main__":

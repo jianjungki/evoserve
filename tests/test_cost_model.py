@@ -1,4 +1,20 @@
-from evoserve.tkcc.cost_model import B200, GB300, H100, MODELS, CostModel, ParallelConfig, TrainingShape
+import types
+
+import pytest
+
+from evoserve import cli as cli_module
+from evoserve.serving import evolution as evolution_module
+from evoserve.tkcc.cost_model import (
+    B200,
+    GB300,
+    H100,
+    HARDWARE,
+    L20,
+    MODELS,
+    CostModel,
+    ParallelConfig,
+    TrainingShape,
+)
 
 
 def test_weights_are_sane():
@@ -39,4 +55,44 @@ def test_large_models_rank_on_single_and_multi_node_layouts():
         ranked = cost.rank(5)
         assert ranked, hardware.name
         assert all(item.feasible for item in ranked)
+
+
+def test_l20_is_selectable_as_a_real_sku():
+    """The cluster reports its accelerators as L20; a campaign must name that SKU."""
+    assert HARDWARE["L20"] is L20
+    assert L20.hbm_gib == 48.0
+    cost = CostModel(MODELS["llama-1b"], L20, TrainingShape(1, 4096, 256))
+    ranked = cost.rank(3)
+    assert ranked and all(item.feasible for item in ranked)
+
+
+def test_cli_accepts_every_sku_the_cost_model_offers(monkeypatch):
+    """A SKU added to HARDWARE must not be rejected by argparse."""
+    seen = {}
+
+    def fake_config_from_cli(**kwargs):
+        return types.SimpleNamespace(hardware=kwargs["hardware"])
+
+    def fake_run(config, signer=None):
+        seen["hardware"] = config.hardware
+        return {
+            "model": "m",
+            "selected": None,
+            "promoted": False,
+            "promotion_reason": "stub",
+            "out": "o",
+        }
+
+    # `main` re-imports these names from the evolution module on every call.
+    monkeypatch.setattr(evolution_module, "config_from_cli", fake_config_from_cli)
+    monkeypatch.setattr(evolution_module, "run_evolution_campaign", fake_run)
+
+    for name in sorted(HARDWARE):
+        cli_module.main(
+            ["evolve", "--model", "m", "--hardware", name, "--out", "o", "--baseline", "b"]
+        )
+        assert seen["hardware"] == name
+
+    with pytest.raises(SystemExit):
+        cli_module.main(["evolve", "--model", "m", "--hardware", "not-a-gpu", "--out", "o"])
 

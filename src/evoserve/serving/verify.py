@@ -252,15 +252,28 @@ def campaign_decision(
     min_relative_gain: float = 0.02,
     max_ttft_regression: float = 0.20,
 ) -> dict[str, Any]:
-    """Choose a winner only when the median gain clears the measured noise.
+    """Choose a winner only when a median gain clears the measured noise.
 
-    The decision uses the median of per-request TPOT across repeated runs, so a
-    single lucky run cannot promote a candidate. Returns the evidence used.
+    Serving has two goals that answer different operator questions:
+
+    * throughput — tokens/s the deployment can sustain (higher is better);
+    * latency — inter-token time a single request sees (lower is better).
+
+    Scoring only TPOT silently rejects batching: raising ``max_num_seqs``
+    doubles aggregate throughput while per-request TPOT moves by a few percent.
+    This decision therefore promotes on the *larger* of the throughput gain and
+    the TPOT gain, but only when both latency guardrails still hold, so a
+    latency-only regression can never buy a promotion and a throughput win
+    cannot be paid for with an out-of-budget TTFT or TPOT blow-up.
+
+    Every number is a median over repeated runs, so one lucky run cannot
+    promote a candidate.
     """
 
     baseline_bench = baseline.get("benchmark") or {}
-    base = float(baseline_bench.get("mean_tpot_ms", 0.0))
+    base_tpot = float(baseline_bench.get("mean_tpot_ms", 0.0))
     base_ttft = float(baseline_bench.get("mean_ttft_ms", 0.0))
+    base_tps = float(baseline_bench.get("output_throughput", 0.0))
     rows = []
     for receipt in receipts:
         bench = receipt.get("benchmark") or {}
@@ -275,27 +288,56 @@ def campaign_decision(
             }
         )
     if not rows:
-        return {"promote": False, "reason": "no receipts", "baseline_tpot_ms": base, "runs": rows}
+        return {
+            "promote": False,
+            "reason": "no receipts",
+            "baseline_tpot_ms": base_tpot,
+            "baseline_output_throughput": base_tps,
+            "runs": rows,
+        }
     tpot_median = statistics.median(row["tpot_ms"] for row in rows)
     ttft_median = statistics.median(row["ttft_ms"] for row in rows)
-    gain = (base - tpot_median) / base if base > 0 else 0.0
-    spread = _cv([row["tpot_ms"] for row in rows])
+    tps_median = statistics.median(row["throughput"] for row in rows)
+    tpot_gain = (base_tpot - tpot_median) / base_tpot if base_tpot > 0 else 0.0
+    tps_gain = (tps_median - base_tps) / base_tps if base_tps > 0 else 0.0
+    spread = max(
+        _cv([row["tpot_ms"] for row in rows]),
+        _cv([row["throughput"] for row in rows]),
+    )
+    # Report whichever objective actually moved, so the receipt explains the
+    # promotion instead of showing a near-zero "gain" next to a 2x win.
+    gain = max(tpot_gain, tps_gain)
+    objective = "throughput" if tps_gain >= tpot_gain else "tpot"
     ttft_ok = base_ttft <= 0 or ttft_median <= base_ttft * (1.0 + max_ttft_regression)
-    promote = base > 0 and gain >= max(min_relative_gain, spread) and ttft_ok
+    tpot_ok = base_tpot <= 0 or tpot_median <= base_tpot * (1.0 + max_ttft_regression)
+    promote = (
+        base_tpot > 0
+        and base_tps > 0
+        and gain >= max(min_relative_gain, spread)
+        and ttft_ok
+        and tpot_ok
+    )
     if not ttft_ok:
         reason = "median TTFT regressed"
+    elif not tpot_ok:
+        reason = "median TPOT regressed"
     elif promote:
-        reason = "median TPOT gain clears noise"
+        reason = f"median {objective} gain clears noise"
     else:
         reason = "gain does not clear noise"
     return {
         "promote": promote,
         "reason": reason,
-        "baseline_tpot_ms": base,
+        "objective": objective,
+        "baseline_tpot_ms": base_tpot,
         "baseline_ttft_ms": base_ttft,
+        "baseline_output_throughput": base_tps,
         "median_tpot_ms": tpot_median,
         "median_ttft_ms": ttft_median,
+        "median_output_throughput": tps_median,
         "relative_gain": gain,
+        "tpot_gain": tpot_gain,
+        "throughput_gain": tps_gain,
         "run_spread_cv": spread,
         "runs": rows,
     }

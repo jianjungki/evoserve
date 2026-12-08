@@ -1,0 +1,107 @@
+# The 19 GiB Qwen3.5-9B weights are staged on ai-services/evoserve-juicefs
+# (RWX) by deploy/model-copy.yaml, from the read-only source PVC on node01.
+# The campaign itself runs on node190's 46 GiB L20 cards: a 24 GiB 4090 leaves
+# no KV-cache headroom for a 9B bf16 model, and node01 exposes one schedulable
+# GPU that the live qwen35-9b deployment already holds.
+#
+# Storage: results go to longhorn so receipts survive pod exit and can be read
+# with `kubectl exec`/`kubectl cp` (see deploy/README.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: evoserve-work
+  namespace: ai-services
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: evoserve-evolve
+  namespace: ai-services
+  labels:
+    app: evoserve
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 10800
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app: evoserve
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      nodeSelector:
+        gpu-group: L20
+      containers:
+        - name: runner
+          image: test-harbor.vzoom.com/library/evoserve:0.1.7
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "/opt/evoserve/deploy/run-evolve.sh"]
+          env:
+            - name: MODEL_PATH
+              value: /models/qwen35-9b
+            - name: OUT
+              value: /work/results/evolve-003
+            - name: PROMPTS
+              value: "16"
+            - name: INPUT_LEN
+              value: "512"
+            - name: OUTPUT_LEN
+              value: "64"
+            - name: REPEATS
+              value: "2"
+            - name: GPUS
+              value: "1"
+            - name: HARDWARE
+              value: L20
+            - name: MAX_CANDIDATES
+              value: "4"
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: VLLM_LOGGING_LEVEL
+              value: INFO
+            - name: MAX_MODEL_LEN
+              value: "4096"
+            - name: GPU_MEM_UTIL
+              value: "0.90"
+          resources:
+            limits:
+              cpu: "8"
+              memory: 96Gi
+              nvidia.com/gpu: "1"
+              nvidia.com/gpucores: "100"
+              nvidia.com/gpumem: "44000"
+            requests:
+              cpu: "6"
+              memory: 48Gi
+              nvidia.com/gpu: "1"
+              nvidia.com/gpucores: "100"
+              nvidia.com/gpumem: "44000"
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+              subPath: models
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: evoserve-juicefs
+          # The JuiceFS root is shared by other workloads; only its `models`
+          # prefix holds this campaign's weights.
+        - name: work
+          persistentVolumeClaim:
+            claimName: evoserve-work
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

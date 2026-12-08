@@ -108,8 +108,12 @@ the modality-specific claims.
 
 ## Honest boundary
 
-This machine has no NVIDIA GPU, so the real vLLM path has not been executed
-here. What is verified on CPU:
+The real vLLM path **has now been executed on hardware** (see
+`results/k8s-evolve-002` and [../deploy/README.md](../deploy/README.md)): Qwen3.5-9B
+on one L20, 16×512/64, where `max_num_seqs=2` was promoted at a repeated +85.2%
+throughput and reproduced at +83.8% in a fresh process. The development machine
+for the paper reproduction still has no NVIDIA GPU, so what is additionally
+verified on CPU:
 
 - The CLI/JSON contract was checked against vLLM v0.34.0 source
   (`vllm/benchmarks/serve.py`, `vllm/engine/arg_utils.py`).
@@ -117,6 +121,8 @@ here. What is verified on CPU:
   stub, and that stub is rejected by the real-backend verifier.
 - Unit tests cover flag mapping, JSON field parsing, Omni rejection, tamper
   detection, and the noise-gated decision.
+- The real run adds what CPU tests cannot: FlashInfer JIT under the cluster's
+  CUDA 13.2 driver, JuiceFS weight loading, and HAMI vGPU admission.
 
 Any number produced by the stub is meaningless by construction. Real numbers
 require a real `vllm` install and a GPU.

@@ -1,0 +1,74 @@
+# Stage the 19 GiB Qwen3.5-9B weights on the shared JuiceFS volume so the
+# campaign can run on node190 (40x L20), where a 46 GiB card leaves real
+# headroom. The source PVC is RWO and pinned to k8s-node01, so this copy runs
+# there and writes to RWX JuiceFS. The live qwen35-9b deployment is untouched.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: evoserve-juicefs
+  namespace: ai-services
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: juicefs-sc-root
+  resources:
+    requests:
+      storage: 10Pi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: evoserve-model-copy
+  namespace: ai-services
+  labels:
+    app: evoserve-copy
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app: evoserve-copy
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: k8s-node01
+      containers:
+        - name: copy
+          image: test-harbor.vzoom.com/library/evoserve:0.1.1
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - -lc
+            - |
+              set -euo pipefail
+              src=/models/qwen35-9b
+              dst=/jfs/models/qwen35-9b
+              echo "source:"; du -sh "$src"; ls "$src" | head
+              if [ -f "$dst/model.safetensors.index.json" ] && \
+                 [ "$(du -sb "$dst" | cut -f1)" -ge "$(du -sb "$src" | cut -f1)" ]; then
+                echo "already staged at $dst"; du -sh "$dst"; exit 0
+              fi
+              mkdir -p "$dst"
+              cp -a "$src"/. "$dst"/
+              echo "copied:"; du -sh "$dst"; ls "$dst" | head
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+            - name: juicefs
+              mountPath: /jfs
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen35-9b-models
+        - name: juicefs
+          persistentVolumeClaim:
+            claimName: evoserve-juicefs

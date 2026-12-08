@@ -95,6 +95,7 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         "kv_cache_dtype": "--kv-cache-dtype",
         "quantization": "--quantization",
         "dtype": "--dtype",
+        "served_model_name": "--served-model-name",
     }
     flags = {
         "enforce_eager": "--enforce-eager",
@@ -102,6 +103,7 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         "enable_prefix_caching": "--enable-prefix-caching",
         "enable_chunked_prefill": "--enable-chunked-prefill",
         "trust_remote_code": "--trust-remote-code",
+        "language_model_only": "--language-model-only",
         "omni": "--omni",
     }
     for key, value in knobs.items():
@@ -183,7 +185,6 @@ class VLLMBenchmark:
             "request_throughput",
             "mean_ttft_ms",
             "mean_tpot_ms",
-            "mean_e2el_ms",
             "completed",
             "failed",
             "total_input_tokens",
@@ -192,16 +193,26 @@ class VLLMBenchmark:
         missing = [key for key in required if key not in payload]
         if missing:
             raise ServingError(f"benchmark result missing {missing}; got {sorted(payload)}")
+        # Newer vLLM builds dropped ``mean_e2el_ms`` from the result file and
+        # only keep the per-request ``latencies`` (seconds). Earlier builds had
+        # both. Reconstruct the mean from the raw samples when it is absent so
+        # the receipt is identical across versions instead of failing the run.
+        e2els = tuple(float(x) for x in payload.get("latencies") or ())
+        if "mean_e2el_ms" in payload:
+            mean_e2el_ms = float(payload["mean_e2el_ms"])
+        elif e2els:
+            mean_e2el_ms = 1000.0 * (sum(e2els) / len(e2els))
+        else:
+            raise ServingError("benchmark result has neither mean_e2el_ms nor latencies")
         ttfts = tuple(float(x) for x in payload.get("ttfts") or ())
         itls = tuple(tuple(float(x) for x in row) for row in payload.get("itls") or ())
-        e2els = tuple(float(x) for x in payload.get("latencies") or ())
         return cls(
             duration_s=float(payload["duration"]),
             output_throughput=float(payload["output_throughput"]),
             request_throughput=float(payload["request_throughput"]),
             mean_ttft_ms=float(payload["mean_ttft_ms"]),
             mean_tpot_ms=float(payload["mean_tpot_ms"]),
-            mean_e2el_ms=float(payload["mean_e2el_ms"]),
+            mean_e2el_ms=mean_e2el_ms,
             completed=int(payload["completed"]),
             failed=int(payload["failed"]),
             total_input=int(payload["total_input_tokens"]),
@@ -230,6 +241,7 @@ def benchmark_report(
     max_concurrency: int | None = None,
     seed: int = 0,
     vllm: str = "vllm",
+    tokenizer: str | None = None,
     timeout: float = 1800.0,
 ) -> VLLMBenchmark:
     """Run ``vllm bench serve`` against a live OpenAI-compatible endpoint."""
@@ -279,6 +291,9 @@ def benchmark_report(
             cmd.extend(["--request-rate", str(request_rate)])
         if max_concurrency is not None:
             cmd.extend(["--max-concurrency", str(max_concurrency)])
+        # The random dataset needs a tokenizer. HF_HUB_OFFLINE is set in-cluster,
+        # so the weights directory is the only resolvable source.
+        cmd.extend(["--tokenizer", tokenizer or model])
         completed = _run(cmd, timeout=timeout)
         if completed.returncode != 0 or not out.exists():
             raise ServingError(f"vllm bench serve failed ({completed.returncode})\n{(completed.stdout or '')[-4000:]}")
@@ -412,10 +427,11 @@ class VLLMBackend:
             try:
                 _wait_ready(f"http://{self.host}:{port}", process, timeout=self.start_timeout, log_path=log_path)
                 startup_s = time.monotonic() - started
+                served = str(knobs.get("served_model_name") or self.model)
                 benches = [
                     benchmark_report(
                         base_url=f"http://{self.host}:{port}",
-                        model=self.model,
+                        model=served,
                         num_prompts=num_prompts,
                         input_len=input_len,
                         output_len=output_len,
@@ -423,6 +439,7 @@ class VLLMBackend:
                         max_concurrency=max_concurrency,
                         seed=seed + run_index,
                         vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
+                        tokenizer=self.model if Path(self.model).is_dir() else None,
                     )
                     for run_index in range(repeats)
                 ]

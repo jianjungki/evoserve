@@ -43,6 +43,27 @@ exactly what is and is not reproduced.
 
 ## Results
 
+### Real serving run (GPU cluster)
+
+`evoserve evolve` was run end to end on Kubernetes: a real `vllm serve` process
+serving Qwen3.5-9B (bf16, hybrid GDN + full attention) on one **NVIDIA L20**,
+measured with `vllm bench serve`, 16 prompts × 512 in / 64 out, two repeats per
+candidate, then a fresh-process retest.
+
+| Campaign | Baseline | Outcome |
+| :--- | :--- | :--- |
+| #1 (`results/k8s-evolve-001`) | 33.45 tok/s, TTFT 14.5 s, TPOT 28.9 ms | **No promotion.** Decision bug: scoring TPOT only rejected `max_num_seqs=2` at −3.3% even though it doubled throughput. Evidence kept unchanged. |
+| #2 (`results/k8s-evolve-002`) | 33.71 tok/s, TTFT 14.3 s, TPOT 28.7 ms | **`max_num_seqs=2` promoted.** Search median **+85.2%** (62.4 tok/s), TTFT **14.3 s → 7.4 s**, TPOT +6%; fresh-process retest **+83.8%** (62.0 tok/s). |
+| #3 (`results/k8s-evolve-003`) | 33.27 tok/s, TTFT 14.5 s, TPOT 29.1 ms | **Reproduced, hardware recorded as L20.** Search median **+87.3%** (62.3 tok/s), TTFT 7.4 s, TPOT +5%; fresh-process retest **+89.7%** (63.1 tok/s). 16/16 requests completed in every run. This is the run to cite. |
+
+This is a real RSI step: the engine proposed knobs, measured them on hardware,
+verified the receipts, rejected three candidates at the noise gate, and
+promoted only the one whose gain reproduced in a new process. It demonstrates
+concurrency, not the papers' training or multi-chip claims. See
+[deploy/README.md](deploy/README.md) to reproduce it.
+
+### Simulated paper reproduction
+
 Reproduced on 2026-12-07, 3 seeds per workload, up to 20 trials per run:
 
 | Workload | Hardware | Paper | Reproduced | Paper MFU → | Reproduced MFU |

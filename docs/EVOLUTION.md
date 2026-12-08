@@ -69,6 +69,13 @@ matching vLLM's EP-group semantics.
 
 ## Real GPU run
 
+This path runs on hardware; three full campaigns on one L20 are recorded in
+`results/k8s-evolve-00{1,2,3}`. Campaign #3 (the authoritative one, hardware
+recorded as `L20`) promoted `max_num_seqs=2` at a repeated +87.3% throughput
+median, with a fresh-process retest at +89.7%. Campaign #1 is kept as the
+negative result that exposed the TPOT-only scoring bug. Use
+[`../deploy/README.md`](../deploy/README.md) to rebuild and rerun it.
+
 ```bash
 python -m evoserve.serving.baseline \
   --model Qwen/Qwen3-8B \

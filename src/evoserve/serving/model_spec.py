@@ -16,6 +16,42 @@ from typing import Any, Mapping
 from ..tkcc.cost_model import MODELS, Hardware, ModelSpec, ParallelConfig, CostModel, TrainingShape
 
 
+# Qwen3.5-9B is a hybrid-attention VLM: only every fourth layer keeps a KV
+# cache, so a full-attention cost estimate would badly overstate its HBM need.
+# The TKCC starts below are therefore capped to small, verified TP/DP shapes
+# rather than pretending the generic cost model is exact for this family.
+BUILTIN_SERVING_SPECS: dict[str, ModelSpec] = {
+    "qwen3.5-9b": ModelSpec(
+        name="Qwen3.5-9B",
+        layers=32,
+        hidden=4096,
+        ffn=12288,
+        vocab=248320,
+        params_b=9.0,
+        active_params_b=9.0,
+        experts=0,
+        top_k=0,
+        heads=16,
+        kv_heads=4,
+        sliding_window=4096,
+        global_layers=8,
+        bytes_per_weight=2.0,
+        bytes_per_kv=2.0,
+    ),
+}
+
+# Layouts that have been checked against Qwen3.5's 16 attention heads and the
+# 1/4 full-attention layer count. They are seeds, not claims: every one is
+# still measured on the real server.
+SAFE_STARTS: dict[str, tuple[ParallelConfig, ...]] = {
+    "qwen3.5-9b": (
+        ParallelConfig(tp=1, ep=1, dp=1),
+        ParallelConfig(tp=2, ep=1, dp=1),
+        ParallelConfig(tp=1, ep=1, dp=2),
+    ),
+}
+
+
 class ModelSpecError(ValueError):
     """Model metadata is missing or inconsistent with the requested layout."""
 
@@ -95,9 +131,19 @@ def load_model_spec(path: str | Path) -> ModelSpec:
 
 
 def builtin_model_spec(key: str) -> ModelSpec:
-    if key not in MODELS:
-        raise ModelSpecError(f"unknown built-in model spec {key!r}; choose from {sorted(MODELS)}")
-    return MODELS[key]
+    spec = BUILTIN_SERVING_SPECS.get(key) or MODELS.get(key)
+    if spec is None:
+        raise ModelSpecError(
+            f"unknown built-in model spec {key!r}; choose from "
+            f"{sorted(set(MODELS) | set(BUILTIN_SERVING_SPECS))}"
+        )
+    return spec
+
+
+def safe_starts(key: str) -> tuple[ParallelConfig, ...]:
+    """Verified-by-hand seed layouts for hybrid-attention or off-table models."""
+
+    return SAFE_STARTS.get(key, ())
 
 
 def layout_to_knobs(layout: ParallelConfig, spec: ModelSpec) -> dict[str, Any]:
@@ -146,6 +192,22 @@ def tkcc_starts(
 ) -> list[dict[str, Any]]:
     """Top legal TKCC layouts mapped to vLLM knobs, for multi-start search."""
 
+    verified = safe_starts(spec.name.lower())
+    if verified:
+        knobs_list = []
+        for layout in verified:
+            if worlds(layout) > gpus:
+                continue
+            knobs = layout_to_knobs(layout, spec)
+            knobs["max_model_len"] = min(max_context, max(input_len + output_len, 2048))
+            knobs_list.append({
+                "layout": layout.label,
+                "world_size": worlds(layout),
+                "tpm": 0.0,
+                "knobs": knobs,
+            })
+        return knobs_list[:top_k]
+
     shape = TrainingShape(batch=1, isl=input_len, osl=output_len)
     model = CostModel(spec, hardware, shape, max_chips=max(gpus, 1))
     ranked = model.rank(max(top_k * 4, 8), ttft_sla=2.0, tps_sla=1.0)
@@ -178,11 +240,14 @@ def tkcc_starts(
 
 
 __all__ = [
+    "BUILTIN_SERVING_SPECS",
+    "SAFE_STARTS",
     "ModelSpecError",
     "builtin_model_spec",
     "layout_to_knobs",
     "load_model_spec",
     "model_spec_from_mapping",
+    "safe_starts",
     "tkcc_starts",
     "validate_model_spec",
     "worlds",
