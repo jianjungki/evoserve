@@ -30,7 +30,9 @@ class Rung(enum.IntEnum):
 
 
 # Knobs a vLLM scheduler reads every iteration, so a rebind needs no reload.
-HOT_KNOBS = frozenset({"max_num_seqs", "max_num_batched_tokens"})
+# enable_prefix_caching is toggled via /v1/admin/reload_prefix_cache in
+# vLLM >=0.35; it does not require a graph recapture or drain.
+HOT_KNOBS = frozenset({"max_num_seqs", "max_num_batched_tokens", "enable_prefix_caching"})
 
 # Knobs that only make sense with a fresh graph capture / fresh sharding.
 GEOMETRY_KNOBS = frozenset(

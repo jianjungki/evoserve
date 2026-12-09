@@ -1,0 +1,54 @@
+== start a_ref :: --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 32768
+  up
+== bench a-64p : 64x1024in/256out
+Output token throughput (tok/s):         377.87    
+Mean TTFT (ms):                          21227.29  
+Mean TPOT (ms):                          86.63     
+Mean ITL (ms):                           86.63     
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: could not convert string to float: '2520 MHz'
+== bench a-128p : 128x1024in/256out
+Output token throughput (tok/s):         509.81    
+Mean TTFT (ms):                          24018.76  
+Mean TPOT (ms):                          73.88     
+Mean ITL (ms):                           73.88     
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: could not convert string to float: '2520 MHz'
+[HAMI-core Warn(6754:140128432084160:multiprocess_memory_limit.c:1046)]: Kick dead proc 5662 (proc_alive check)
+[HAMI-core Warn(6754:140128432084160:multiprocess_memory_limit.c:1046)]: Kick dead proc 5862 (proc_alive check)
+[HAMI-core Warn(6754:140128432084160:multiprocess_memory_limit.c:1046)]: Kick dead proc 5860 (proc_alive check)
+[HAMI-core Msg(6754:140128432084160:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 6754
+[HAMI-core Msg(6754:140128432084160:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 6754
+== start b_dec :: --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 32768
+  up
+== bench b-64p : 64x128in/1024out
+Output token throughput (tok/s):         1047.49   
+Mean TTFT (ms):                          2552.04   
+Mean TPOT (ms):                          58.62     
+Mean ITL (ms):                           58.62     
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: could not convert string to float: '2520 MHz'
+[HAMI-core Warn(8070:129572673643712:multiprocess_memory_limit.c:1046)]: Kick dead proc 7044 (proc_alive check)
+[HAMI-core Warn(8070:129572673643712:multiprocess_memory_limit.c:1046)]: Kick dead proc 7244 (proc_alive check)
+[HAMI-core Warn(8070:129572673643712:multiprocess_memory_limit.c:1046)]: Kick dead proc 7242 (proc_alive check)
+[HAMI-core Msg(8070:129572673643712:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 8070
+[HAMI-core Msg(8070:129572673643712:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 8070
+== start c_pre :: --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 32768
+  up
+== bench c-64p : 64x8192in/16out
+Output token throughput (tok/s):         4.43      
+Mean TTFT (ms):                          123021.25 
+Mean TPOT (ms):                          6952.42   
+Mean ITL (ms):                           6952.42   
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: could not convert string to float: '2520 MHz'
+[HAMI-core Warn(9138:129623761941696:multiprocess_memory_limit.c:1046)]: Kick dead proc 8359 (proc_alive check)
+[HAMI-core Warn(9138:129623761941696:multiprocess_memory_limit.c:1046)]: Kick dead proc 8559 (proc_alive check)
+[HAMI-core Warn(9138:129623761941696:multiprocess_memory_limit.c:1046)]: Kick dead proc 8557 (proc_alive check)
+[HAMI-core Msg(9138:129623761941696:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 9138
+[HAMI-core Msg(9138:129623761941696:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 9138
+########## MATRIX DONE ##########

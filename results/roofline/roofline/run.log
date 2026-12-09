@@ -1,0 +1,19 @@
+########## ARM 1: reference seqs=64 gmu=0.90 ##########
+== start ref64
+  up (pid 3771)
+== bench ref64-64p : 64x512in/512out
+Output token throughput (tok/s):         434.68    
+Mean TTFT (ms):                          45217.00  
+Mean TPOT (ms):                          58.98     
+Mean ITL (ms):                           58.98     
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: invalid literal for int() with base 10: ' 0 %'
+== bench ref64-128p : 128x512in/512out
+Output token throughput (tok/s):         613.39    
+Mean TTFT (ms):                          54712.42  
+Mean TPOT (ms):                          59.04     
+Mean ITL (ms):                           59.04     
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+ValueError: invalid literal for int() with base 10: ' 100 %'

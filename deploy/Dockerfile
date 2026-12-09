@@ -9,7 +9,15 @@ ENV PYTHONUNBUFFERED=1 \
     HF_HUB_OFFLINE=1 \
     HF_HOME=/tmp/hf \
     VLLM_TARGET_DEVICE=cuda \
+    PATH=/opt/vllm/bin:$PATH \
     PYTHONPATH=/opt/evoserve/src
+
+# vLLM's fp8-KV attention path JIT-builds a kernel and shells out to `ninja`.
+# `ninja` ships in /opt/vllm/bin but the harness sets a bare PATH, so engine
+# init used to die with FileNotFoundError: 'ninja'. EXPOSE it on PATH for both
+# the API process and the worker subprocesses it spawns.
+RUN ln -sf /opt/vllm/bin/ninja /usr/local/bin/ninja \
+    && command -v ninja && ninja --version
 
 # scipy is the only runtime dependency EvoServe needs that the vLLM image
 # lacks: it backs the Cholesky/Tobit models. The controller reads vLLM's own

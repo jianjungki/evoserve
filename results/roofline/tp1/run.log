@@ -1,0 +1,16 @@
+[HAMI-core Msg(9185:126324479120576:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 9185
+[HAMI-core Msg(9185:126324479120576:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 9185
+########## TP1 single card, decode-only ##########
+up
+(EngineCore pid=9489) INFO 12-09 15:06:19 [gpu_worker.py:866] Available KV cache memory: 7.32 GiB
+(EngineCore pid=9489) INFO 12-09 15:06:29 [gpu_worker.py:1237] Free memory on device (42.66/42.97 GiB) on startup. Desired GPU memory utilization is (0.93, 39.96 GiB). Actual usage is 28.21 GiB for consumed memory (weights + non-torch), 4.44 GiB for peak activation, and 0.09 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=7605740544` (7.08 GiB) to fit into requested memory, or `--kv-cache-memory=10505969664` (9.78 GiB) to fully utilize gpu memory. Current kv cache memory in use is 7.32 GiB.
+Output token throughput (tok/s):         406.71    
+Mean TTFT (ms):                          38616.85  
+Mean TPOT (ms):                          69.72     
+Output token throughput (tok/s):         400.64    
+Mean TTFT (ms):                          120365.82 
+Mean TPOT (ms):                          69.98     
+[HAMI-core Warn(10494:130465284134080:multiprocess_memory_limit.c:1046)]: Kick dead proc 9489 (proc_alive check)
+[HAMI-core Msg(10494:130465284134080:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 10494
+[HAMI-core Msg(10494:130465284134080:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 10494
+########## TP1 DONE ##########

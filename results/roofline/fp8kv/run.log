@@ -1,0 +1,17 @@
+[HAMI-core Msg(18805:125991985513664:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 18805
+[HAMI-core Msg(18805:125991985513664:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 18805
+up
+== fp8kv-c64
+Output token throughput (tok/s):         1062.22   
+Mean TTFT (ms):                          2744.09   
+Mean TPOT (ms):                          57.59     
+== fp8kv-c128
+Output token throughput (tok/s):         1062.78   
+Mean TTFT (ms):                          33503.89  
+Mean TPOT (ms):                          57.89     
+[HAMI-core Warn(20418:130655855183040:multiprocess_memory_limit.c:1046)]: Kick dead proc 19096 (proc_alive check)
+[HAMI-core Warn(20418:130655855183040:multiprocess_memory_limit.c:1046)]: Kick dead proc 19297 (proc_alive check)
+[HAMI-core Warn(20418:130655855183040:multiprocess_memory_limit.c:1046)]: Kick dead proc 19295 (proc_alive check)
+[HAMI-core Msg(20418:130655855183040:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 20418
+[HAMI-core Msg(20418:130655855183040:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 20418
+FP8KV DONE

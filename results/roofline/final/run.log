@@ -1,0 +1,58 @@
+== start A_df4_32 :: --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 8192 --speculative-config {"method":"dflash","model":"/draft","num_speculative_tokens":4,"num_speculative_tokens_per_batch_size":[[1,16,4],[17,64,4]]}
+  up
+== dec A-df4-c32 : 32x128in/1024out
+Output token throughput (tok/s):         516.16    
+Mean TTFT (ms):                          1853.11   
+Mean TPOT (ms):                          37.89     
+== dec A-df4-c48 : 48x128in/1024out
+Output token throughput (tok/s):         585.20    
+Mean TTFT (ms):                          6110.74   
+Mean TPOT (ms):                          49.65     
+== dec A-df4-c64 : 64x128in/1024out
+Output token throughput (tok/s):         576.65    
+Mean TTFT (ms):                          16560.14  
+Mean TPOT (ms):                          51.69     
+[HAMI-core Warn(16545:140116051051712:multiprocess_memory_limit.c:1046)]: Kick dead proc 15198 (proc_alive check)
+[HAMI-core Warn(16545:140116051051712:multiprocess_memory_limit.c:1046)]: Kick dead proc 15398 (proc_alive check)
+[HAMI-core Warn(16545:140116051051712:multiprocess_memory_limit.c:1046)]: Kick dead proc 15396 (proc_alive check)
+[HAMI-core Msg(16545:140116051051712:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 16545
+[HAMI-core Msg(16545:140116051051712:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 16545
+== start B_fp8kv :: --gpu-memory-utilization 0.92 --max-num-seqs 64 --max-num-batched-tokens 8192 --kv-cache-dtype fp8
+  B_fp8kv DIED
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 184, in make_async_mp_client
+    return AsyncMPClient(
+           ^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 1205, in __init__
+    super().__init__(
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 738, in __init__
+    with launch_core_engines(
+         ^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/contextlib.py", line 144, in __exit__
+    next(self.gen)
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+    wait_for_engine_startup(
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+    raise RuntimeError(
+RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+== dec B-fp8kv-c64 : 64x128in/1024out
+Output token throughput (tok/s):         0.00      
+Mean TTFT (ms):                          0.00      
+Mean TPOT (ms):                          0.00      
+[HAMI-core Msg(17565:125550109619392:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 17565
+[HAMI-core Msg(17565:125550109619392:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 17565
+== start C_prod :: --gpu-memory-utilization 0.95 --max-num-seqs 64 --max-num-batched-tokens 8192 --max-cudagraph-capture-size 128
+  up
+Output token throughput (tok/s):         220.49    
+Mean TTFT (ms):                          133306.61 
+Mean TPOT (ms):                          224.62    
+[HAMI-core Warn(18667:129071988987072:multiprocess_memory_limit.c:1046)]: Kick dead proc 17856 (proc_alive check)
+[HAMI-core Warn(18667:129071988987072:multiprocess_memory_limit.c:1046)]: Kick dead proc 18056 (proc_alive check)
+[HAMI-core Warn(18667:129071988987072:multiprocess_memory_limit.c:1046)]: Kick dead proc 18054 (proc_alive check)
+[HAMI-core Msg(18667:129071988987072:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 18667
+[HAMI-core Msg(18667:129071988987072:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 18667
+########## FINAL DONE ##########

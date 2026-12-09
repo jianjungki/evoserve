@@ -1,0 +1,63 @@
+== start A_s256 :: --gpu-memory-utilization 0.95 --max-num-seqs 256 --max-num-batched-tokens 8192 --max-cudagraph-capture-size 256
+  up
+== dec A-c64 : 64x128in/1024out
+Output token throughput (tok/s):         1048.16   
+Mean TTFT (ms):                          2745.12   
+Mean TPOT (ms):                          58.40     
+== dec A-c128 : 128x128in/1024out
+Output token throughput (tok/s):         1052.59   
+Mean TTFT (ms):                          5142.90   
+Mean TPOT (ms):                          107.91    
+== dec A-c256 : 256x128in/1024out
+Output token throughput (tok/s):         910.86    
+Mean TTFT (ms):                          27888.50  
+Mean TPOT (ms):                          190.08    
+[HAMI-core Warn(12174:131491808445632:multiprocess_memory_limit.c:1046)]: Kick dead proc 10820 (proc_alive check)
+[HAMI-core Warn(12174:131491808445632:multiprocess_memory_limit.c:1046)]: Kick dead proc 11020 (proc_alive check)
+[HAMI-core Warn(12174:131491808445632:multiprocess_memory_limit.c:1046)]: Kick dead proc 11018 (proc_alive check)
+[HAMI-core Msg(12174:131491808445632:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 12174
+[HAMI-core Msg(12174:131491808445632:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 12174
+== start B_df4 :: --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 8192 --speculative-config {"method":"dflash","model":"/draft","num_speculative_tokens":4,"num_speculative_tokens_per_batch_size":[[1,16,4],[17,64,0]]}
+  up
+== dec B-df4-c64 : 64x128in/1024out
+Output token throughput (tok/s):         738.78    
+Mean TTFT (ms):                          18468.20  
+Mean TPOT (ms):                          44.51     
+== dec B-df4-c16 : 16x128in/1024out
+Output token throughput (tok/s):         478.20    
+Mean TTFT (ms):                          964.79    
+Mean TPOT (ms):                          23.07     
+[HAMI-core Warn(13847:137980834919616:multiprocess_memory_limit.c:1046)]: Kick dead proc 12731 (proc_alive check)
+[HAMI-core Warn(13847:137980834919616:multiprocess_memory_limit.c:1046)]: Kick dead proc 12931 (proc_alive check)
+[HAMI-core Warn(13847:137980834919616:multiprocess_memory_limit.c:1046)]: Kick dead proc 12929 (proc_alive check)
+[HAMI-core Msg(13847:137980834919616:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 13847
+[HAMI-core Msg(13847:137980834919616:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 13847
+== start C_fp8kv :: --gpu-memory-utilization 0.95 --max-num-seqs 64 --max-num-batched-tokens 8192 --kv-cache-dtype fp8
+  C_fp8kv DIED
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 184, in make_async_mp_client
+    return AsyncMPClient(
+           ^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 1205, in __init__
+    super().__init__(
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 738, in __init__
+    with launch_core_engines(
+         ^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/contextlib.py", line 144, in __exit__
+    next(self.gen)
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+    wait_for_engine_startup(
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+    raise RuntimeError(
+RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+== dec C-fp8kv-c64 : 64x128in/1024out
+Output token throughput (tok/s):         0.00      
+Mean TTFT (ms):                          0.00      
+Mean TPOT (ms):                          0.00      
+[HAMI-core Msg(14875:134286903350464:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 14875
+[HAMI-core Msg(14875:134286903350464:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 14875
+########## SCALE DONE ##########

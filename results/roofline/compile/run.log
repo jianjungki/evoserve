@@ -1,0 +1,15 @@
+[HAMI-core Msg(27284:134124833133760:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 27284
+[HAMI-core Msg(27284:134124833133760:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 27284
+########## torch.compile mode=default, full CUDA graphs ##########
+== start c_def
+  up
+'mode': <CompilationMode.VLLM_COMPILE: 3>
+  cdef-c64    1041.8 tok/s  TPOT  57.87 ms
+  cdef-c16     527.4 tok/s  TPOT  29.38 ms
+[HAMI-core Warn(28890:135409232241856:multiprocess_memory_limit.c:1046)]: Kick dead proc 27852 (proc_alive check)
+[HAMI-core Warn(28890:135409232241856:multiprocess_memory_limit.c:1046)]: Kick dead proc 28052 (proc_alive check)
+[HAMI-core Warn(28890:135409232241856:multiprocess_memory_limit.c:1046)]: Kick dead proc 28050 (proc_alive check)
+[HAMI-core Msg(28890:135409232241856:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 28890
+[HAMI-core Msg(28890:135409232241856:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 28890
+########## COMPILE DONE ##########
+OMPILE DONE ##########

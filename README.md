@@ -68,6 +68,26 @@ concurrency, not the papers' training or multi-chip claims. See
 Where the remaining headroom is — and which knobs need new harness support —
 is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
+### Qwen3.8-27B-FP8 on 2×L20: decode roofline (2026-12-10)
+
+A dedicated, decode-only sweep on the 2×L20 pair (44 GB per card, PCIe PIX,
+no NVLink) found the batch-scaling plateau and its cause:
+
+| Concurrency | Throughput | TPOT | Bandwidth efficiency |
+| ---: | ---: | ---: | ---: |
+| 1 | 46 tok/s | 21.5 ms | 82% |
+| 16 | 530 tok/s | 29.3 ms | 60% |
+| 64 | **1048 tok/s** | 58.6 ms | 30% |
+
+Two findings decide the serving policy. **fp8 KV is the only lever that
+extends concurrency**: at 128 in flight, bf16 KV degrades to 108 ms TPOT while
+fp8 KV holds 58 ms. **DFlash trades throughput for latency**: at batch 16 it
+improves TPOT 29→23 ms but costs 10% throughput, and by batch 64 costs 45%,
+because the draft model competes for the same HBM bandwidth as the target. Use
+it only for latency-first traffic at low concurrency. `torch.compile` and
+single-card TP=1 were both measured and rejected. Full numbers, plots, and
+reproduction scripts are in [docs/PERFORMANCE.md §13](docs/PERFORMANCE.md).
+
 ### Live upgrade without a restart
 
 `evoserve upgrade` derives the least disruptive safe action: an in-process

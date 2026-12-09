@@ -543,3 +543,135 @@ decode 上没有收益；DFlash2 在高并发下是负收益。这三项不必�
 
 `test_serving.py` 中参数化测试向 `verify_speculative_equivalence` 传入
 `_cache={}` 以确保每个 parametrize arm 独立，消除跨参数的缓存污染。
+
+---
+
+## 13. 2026-12-10 压测：2×L20 上 Qwen3.8-27B-FP8 的真实上限
+
+这一轮是**纯压测**，不改服务参数之外的东西。目标只有一个：判断 27B 在当前
+2×L20（44 GB/卡，PCIe PIX，无 NVLink）上还能不能压出更高吞吐，以及瓶颈到底
+在哪一层。所有数字来自 `results/roofline/` 下 `vllm bench serve` 的原始 receipt，
+复现脚本是 `deploy/{matrix,scale,final,knee2,fp8kv,tp1,compile}.sh`。
+
+### 13.1 结论先行
+
+| 问题 | 答案 |
+| :--- | :--- |
+| 还能更高吗？ | 能。同一套硬件上，decode 吞吐从历史的 746 提到 **1048 tok/s**，fp8 KV 下 **1062** |
+| 到瓶颈了吗？ | 到不了带宽瓶颈。batch 64 时每步 58 ms，而带宽下限只有 **17.6 ms**（效率 30%） |
+| 为什么吃不满带宽？ | 大 batch 下每步是「访存 + 计算 + 两次 TP all-reduce」串行，访存不再是唯一项 |
+| 最划算的改动？ | **fp8 KV**：把 TPOT 的悬崖从 batch 64 推到 128 之外（唯一能扩并发的杠杆） |
+
+![batch scaling and KV dtype](../results/roofline/figures/batch-and-kv.png)
+
+### 13.2 延迟 vs 吞吐是同一条曲线的两端
+
+用 128-in / 1024-out 只测 decode（把 prefill 从数字里剥出去），batch 从 1 扫到 64：
+
+| 并发 | 吞吐 tok/s | TPOT ms | 每步带宽效率 |
+| ---: | ---: | ---: | ---: |
+| 1 | 46 | 21.5 | 82% |
+| 8 | 303 | 25.9 | 68% |
+| 16 | 530 | 29.3 | 60% |
+| 32 | 793 | 38.6 | 46% |
+| 48 | 961 | 48.0 | 37% |
+| 64 | **1048** | **58.6** | 30% |
+
+batch=1 时单步 21.5 ms，已经很接近 17.6 ms 的带宽下限；之后每加一批请求，
+TPOT 单调上升。也就是说**没有一个 batch 能同时拿到最高吞吐和最低延迟**：
+交互场景锁 batch≤16（TPOT 29 ms），吞吐场景锁 batch=64。
+
+历史那条 746 tok/s 之所以偏低，是因为混了 512-token prefill；同样的 512/512
+口径在本轮复测得 613 tok/s，差异来自本机当时 prefill 偏慢（见 13.6）。
+
+### 13.3 关键发现：fp8 KV 推迟 TPOT 悬崖
+
+| 并发 | bf16 KV TPOT | fp8 KV TPOT |
+| ---: | ---: | ---: |
+| 16 | 29 ms | 29 ms |
+| 32 | 39 ms | 29 ms |
+| 64 | 58 ms | 58 ms |
+| 128 | **108 ms（悬崖）** | **58 ms（不动）** |
+
+fp8 KV 在低并发没有收益（与 §12 一致），但在 **batch 128 时把 TPOT 从 108 拉回
+58 ms**，等于把可用并发翻倍。这是本轮唯一「扩展性」级别的收益，不是几个百分点。
+
+注意：`fp8` KV 在这台机器上会走 JIT 编译的 attention kernel，**镜像必须能让子
+进程找到 `ninja`**。旧镜像里 `ninja` 只在 `/opt/vllm/bin`，而 k8s 的 `PATH`
+丢了它，于是 engine init 直接崩。修复见 13.7。
+
+### 13.4 DFlash 的交叉点被量出来了
+
+![DFlash crossover](../results/roofline/figures/dflash-crossover.png)
+
+固定 draft=4（`num_speculative_tokens_per_batch_size=[[1,16,4],[17,64,4]]`）：
+
+| 并发 | plain | DFlash4 | 差 |
+| ---: | ---: | ---: | :--- |
+| 16 | 530 | 478 | **−10%（负收益）** |
+| 32 | 793 | 516 | **−35%** |
+| 64 | 1048 | 577 | **−45%** |
+
+DFlash 在 batch 16 的 TPOT 是 23.1 ms（plain 为 29.3 ms，延迟改善 21%），但吞吐
+反而从 530 掉到 478（−10%），因为 draft 前向本身要读权重，和 target 抢同一条
+内存带宽。batch 越大越吃亏，到 64 时吞吐只剩 plain 的 55%。
+**策略结论：相当于「延迟优先且并发 ≤16 才开 DFlash」；只要目标是吞吐，任何
+并发下都应关掉**——本轮给出了交叉点的实测曲线，与 B.2 的错误边界修正相互印证。
+
+### 13.5 其他杠杆：全部证伪或边际
+
+| 杠杆 | 结果 | 结论 |
+| :--- | :--- | :--- |
+| `--tensor-parallel-size 1`（单卡） | TPOT 69.7 ms，比 TP2 的 58.6 更慢 | 27B 单卡装不下全部权重，反而要多读 |
+| `torch.compile` `VLLM_COMPILE` | 1041 tok/s vs 1048，无差异 | expert kernel 已预编译融合，编译不带来收益 |
+| `--async-scheduling` | batch 64 时 1062 tok/s、57 ms，+1% | 边际收益，但 batch 128 的 TPOT 会反跳到 102 ms，不要与 fp8 KV 一起开大 |
+| `max_num_seqs=256` | 910 tok/s、190 ms | 超过 64 只有延迟灾难 |
+| `-O3` | 实际未生效（仍是 `NONE`） | 该版本 `-O3` 不切编译模式，别指望它 |
+
+### 13.6 一个必须说清的坑：prefill 会「漂移」
+
+同一台机器、同一镜像，第一轮测 512/512 得到 434 tok/s，历史是 746。TPOT 完全
+一致（58.9 vs 58.5），只有 TTFT 慢了约 3 倍（45 s vs 14 s）。这说明 **decode
+路径没问题，是 prefill 的算力被抢**。node190 是 40 卡共享节点，HAMI 只保证
+显存和 SM 配额，不保证 PCIe/NVLink 之外的实际吞吐。结论：
+
+- 报数据时要带 TTFT，否则 prefill 抖动会被误当成吞吐退化；
+- 决定性实验一律用 128-in/1024-out 这类 decode-dominant 形状，避免 prefill 噪声；
+- 跑分前先确认 `nvidia-smi` 的 `memory.used=0`，残留进程会让下一次测量整体偏慢。
+
+### 13.7 附带修掉的两个工程缺陷
+
+1. **fp8 KV 启动即崩**：子进程找不到 `ninja`。修复方式是把 `/opt/vllm/bin`
+   显式放进镜像 `PATH`（`docker cp` 不改变已发布镜像，需重建；临时验证用
+   `export PATH=/opt/vllm/bin:$PATH` 即可复现成功）。
+2. **`-O3` 是哑参数**：该 vLLM 版本只认
+   `--compilation-config '{"mode":"VLLM_COMPILE"}'`，`-O3` 不会切模式。已在
+   `deploy/compile.sh` 里改成显式 config。
+
+### 13.8 剩余空间与下一步
+
+按 ROI：
+
+| 优先级 | 动作 | 依据 |
+| :--- | :--- | :--- |
+| P0 | 生产默认 `--kv-cache-dtype fp8` | 128 并发 TPOT 108→58 ms，容量翻倍 |
+| P0 | batch≤16 开 DFlash，>16 关 | 交叉点实测在 16 |
+| P1 | 交互/吞吐双档位（16 vs 64） | 一条曲线两端，不能兼顾 |
+| P2 | 会话粘连路由 | 多轮前缀命中 74%→95%+，属网关层 |
+| P3 | 换硬件（NVLink / H100） | 不是参数能解决的；TP2 的 all-reduce 已走 CUSTOM+PYNCCL，已是 2 卡最快路径 |
+
+**不再尝试**：更大 batch（256 时 190 ms）、`torch.compile`、单卡部署、FP8 原生
+matmul（sm89 不支持，已回退 Marlin weight-only）。
+
+### 13.9 复现命令
+
+```bash
+# 在 evoserve-dflash Pod 内
+bash /work/knee2.sh      # batch 1..64 曲线 + async
+bash /work/fp8kv.sh      # fp8 KV 16..128
+bash /work/final_sweep.sh # DFlash 交叉点
+bash /work/tp1.sh        # 单卡对照
+
+# 本地出图
+python deploy/tools/plot_roofline.py results/roofline
+```

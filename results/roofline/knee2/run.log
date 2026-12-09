@@ -1,0 +1,43 @@
+[HAMI-core Msg(20472:139310276592832:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 20472
+[HAMI-core Msg(20472:139310276592832:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 20472
+########## 1. batch scaling, default compile=NONE ##########
+== start base :: --gpu-memory-utilization 0.95 --max-num-seqs 64 --max-num-batched-tokens 8192 --max-cudagraph-capture-size 128
+  up
+  base-c1        n=1      46.3 tok/s  TPOT  21.51 ms  TTFT    105.6 ms
+  base-c2        n=2      86.6 tok/s  TPOT  22.89 ms  TTFT    207.9 ms
+  base-c4        n=4     165.7 tok/s  TPOT  23.87 ms  TTFT    278.9 ms
+  base-c8        n=8     303.4 tok/s  TPOT  25.91 ms  TTFT    478.8 ms
+  base-c16       n=16     529.6 tok/s  TPOT  29.33 ms  TTFT    921.9 ms
+  base-c32       n=32     793.3 tok/s  TPOT  38.60 ms  TTFT   1797.9 ms
+  base-c48       n=48     960.9 tok/s  TPOT  48.04 ms  TTFT   1961.8 ms
+  base-c64       n=64    1047.7 tok/s  TPOT  58.57 ms  TTFT   2586.1 ms
+[HAMI-core Warn(23448:136466379334848:multiprocess_memory_limit.c:1046)]: Kick dead proc 20763 (proc_alive check)
+[HAMI-core Warn(23448:136466379334848:multiprocess_memory_limit.c:1046)]: Kick dead proc 20963 (proc_alive check)
+[HAMI-core Warn(23448:136466379334848:multiprocess_memory_limit.c:1046)]: Kick dead proc 20961 (proc_alive check)
+[HAMI-core Msg(23448:136466379334848:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 23448
+[HAMI-core Msg(23448:136466379334848:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 23448
+########## 2. torch.compile mode=default (fusion) ##########
+== start comp :: --gpu-memory-utilization 0.95 --max-num-seqs 64 --max-num-batched-tokens 8192 --max-cudagraph-capture-size 128 -O3
+  up
+  comp-c16       n=16     529.1 tok/s  TPOT  29.35 ms  TTFT    932.5 ms
+  comp-c64       n=64    1047.5 tok/s  TPOT  58.51 ms  TTFT   2660.4 ms
+[HAMI-core Warn(24778:138218243781824:multiprocess_memory_limit.c:1046)]: Kick dead proc 23739 (proc_alive check)
+[HAMI-core Warn(24778:138218243781824:multiprocess_memory_limit.c:1046)]: Kick dead proc 23937 (proc_alive check)
+[HAMI-core Warn(24778:138218243781824:multiprocess_memory_limit.c:1046)]: Kick dead proc 23939 (proc_alive check)
+[HAMI-core Msg(24778:138218243781824:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 24778
+[HAMI-core Msg(24778:138218243781824:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 24778
+########## 3. async scheduling + fp8 KV at 64 and 128 ##########
+== start async :: --gpu-memory-utilization 0.92 --max-num-seqs 128 --max-num-batched-tokens 8192 --max-cudagraph-capture-size 128 --kv-cache-dtype fp8 --async-scheduling
+  up
+  async-c64      n=64    1061.6 tok/s  TPOT  56.79 ms  TTFT   3605.2 ms
+  async-c128     n=128    1198.4 tok/s  TPOT 101.99 ms  TTFT   4958.5 ms
+/work/knee2.sh: line 22: 26136 Killed                  $VLLM bench serve --backend openai --base-url http://127.0.0.1:$port --model Qwen/Qwen3.8-27B-FP8 --tokenizer "$MODEL" --dataset-name random --num-prompts $n --request-rate inf --random-input-len 128 --random-output-len 1024 --ignore-eos --save-result --save-detailed --result-filename "$OUT/$lbl.json" > /dev/null 2>&1
+Traceback (most recent call last):
+  File "<string>", line 2, in <module>
+FileNotFoundError: [Errno 2] No such file or directory: '/work/results/knee2/async-c192.json'
+[HAMI-core Warn(26570:131676530554048:multiprocess_memory_limit.c:1046)]: Kick dead proc 24781 (proc_alive check)
+[HAMI-core Warn(26570:131676530554048:multiprocess_memory_limit.c:1046)]: Kick dead proc 25067 (proc_alive check)
+[HAMI-core Warn(26570:131676530554048:multiprocess_memory_limit.c:1046)]: Kick dead proc 26136 (proc_alive check)
+[HAMI-core Msg(26570:131676530554048:multiprocess_memory_limit.c:855)]: Cleanup on exit for PID 26570
+[HAMI-core Msg(26570:131676530554048:multiprocess_memory_limit.c:891)]: Exit cleanup complete for PID 26570
+########## KNEE2 DONE ##########
