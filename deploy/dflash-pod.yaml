@@ -1,0 +1,63 @@
+# Writable storage for the DFlash2 draft model plus a 2-GPU debug pod.
+#
+# The campaign's JuiceFS PVC is mounted read-only everywhere, so the 3.6 GiB
+# DFlash2 drafter needs its own volume. Longhorn RWO is enough: both the
+# downloader and the serving pod are pinned to the L20 node.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: evoserve-dflash
+  namespace: ai-services
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 40Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: evoserve-dflash
+  namespace: ai-services
+spec:
+  restartPolicy: Never
+  schedulerName: hami-scheduler
+  nodeSelector:
+    gpu-group: L20
+  containers:
+    - name: c
+      image: test-harbor.vzoom.com/library/evoserve:0.1.11
+      command: ["sleep", "infinity"]
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_LOGGING_LEVEL
+          value: INFO
+      resources:
+        requests:
+          cpu: "12"
+          memory: "96Gi"
+          nvidia.com/gpu: "2"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
+        limits:
+          cpu: "16"
+          memory: "160Gi"
+          nvidia.com/gpu: "2"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
+      volumeMounts:
+        - {name: dflash, mountPath: /draft}
+        - {name: models, mountPath: /mnt/jfs, readOnly: true}
+        - {name: models, mountPath: /models, readOnly: true, subPath: models}
+        - {name: shm, mountPath: /dev/shm}
+  volumes:
+    - name: dflash
+      persistentVolumeClaim: {claimName: evoserve-dflash}
+    - name: models
+      persistentVolumeClaim: {claimName: evoserve-juicefs}
+    - name: shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 16Gi

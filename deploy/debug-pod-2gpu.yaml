@@ -1,0 +1,52 @@
+# Two-GPU debug pod for the long-context campaign.
+#
+# A single 128k request needs ~25 GiB of KV at the measured 203 KiB/token,
+# which cannot fit next to 28 GiB of FP8 weights on one 46 GiB L20
+# (42.97 GiB usable). TP2 splits KV heads and weights across two cards, so
+# it is the only layout where 128k is admissible at all.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: evoserve-debug-2gpu
+  namespace: ai-services
+spec:
+  restartPolicy: Never
+  schedulerName: hami-scheduler
+  nodeSelector:
+    gpu-group: L20
+  containers:
+    - name: c
+      image: test-harbor.vzoom.com/library/evoserve:0.1.11
+      command: ["sleep", "infinity"]
+      env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_LOGGING_LEVEL
+          value: INFO
+      resources:
+        requests:
+          cpu: "12"
+          memory: "96Gi"
+          nvidia.com/gpu: "2"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
+        limits:
+          cpu: "16"
+          memory: "160Gi"
+          nvidia.com/gpu: "2"
+          nvidia.com/gpucores: "100"
+          nvidia.com/gpumem: "44000"
+      volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: models, mountPath: /mnt/jfs, readOnly: true}
+        - {name: models, mountPath: /models, readOnly: true, subPath: models}
+        - {name: shm, mountPath: /dev/shm}
+  volumes:
+    - name: work
+      persistentVolumeClaim: {claimName: evoserve-work}
+    - name: models
+      persistentVolumeClaim: {claimName: evoserve-juicefs}
+    - name: shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 16Gi

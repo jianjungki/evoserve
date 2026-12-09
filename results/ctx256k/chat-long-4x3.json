@@ -1,0 +1,114 @@
+{
+  "schema": "evoserve-multiround-v1",
+  "num_turns": 12,
+  "num_ok": 12,
+  "num_failed": 0,
+  "ttft_mean_s": 18.541683569494733,
+  "ttft_p50_s": 0.7615023410035064,
+  "ttft_p95_s": 68.26263613899937,
+  "e2el_mean_s": 32.79697203891798,
+  "completion_tokens": 3072,
+  "ttft_by_round_s": {
+    "0": 54.37097334674763,
+    "1": 0.5688246627396438,
+    "2": 0.6852526989969192
+  },
+  "turns": [
+    {
+      "user": 0,
+      "round": 0,
+      "ttft_s": 24.1017134419817,
+      "e2el_s": 81.99813241799711,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 1,
+      "round": 0,
+      "ttft_s": 53.79173055200954,
+      "e2el_s": 81.12021060902043,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 2,
+      "round": 0,
+      "ttft_s": 68.26263613899937,
+      "e2el_s": 80.41326858999673,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 3,
+      "round": 0,
+      "ttft_s": 71.32781325399992,
+      "e2el_s": 79.70618365798146,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 0,
+      "round": 1,
+      "ttft_s": 0.43644016797770746,
+      "e2el_s": 8.962100328004453,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 1,
+      "round": 1,
+      "ttft_s": 0.6092640690039843,
+      "e2el_s": 8.90143876100774,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 2,
+      "round": 1,
+      "ttft_s": 0.6124298409849871,
+      "e2el_s": 8.660752482013777,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 3,
+      "round": 1,
+      "ttft_s": 0.6171645729918964,
+      "e2el_s": 8.663606481975876,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 0,
+      "round": 2,
+      "ttft_s": 0.4073772959818598,
+      "e2el_s": 8.872998710983666,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 1,
+      "round": 2,
+      "ttft_s": 0.8106288179988042,
+      "e2el_s": 8.872989883006085,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 2,
+      "round": 2,
+      "ttft_s": 0.7584341629990377,
+      "e2el_s": 8.8211319570255,
+      "completion_tokens": 256,
+      "ok": true
+    },
+    {
+      "user": 3,
+      "round": 2,
+      "ttft_s": 0.7645705190079752,
+      "e2el_s": 8.57085058800294,
+      "completion_tokens": 256,
+      "ok": true
+    }
+  ]
+}

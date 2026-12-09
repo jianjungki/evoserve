@@ -1,0 +1,17 @@
+group,label,gpus,concurrency,output_tok_s,tpot_ms,ttft_s,extra
+single,"single L20, seqs=1 eager (frozen baseline)",1,1,12.61,76.2,38.1,
+single,"single L20, seqs=4 eager",1,4,40.27,86.5,10.6,
+single,"single L20, seqs=8 eager",1,8,73.27,78.8,5.6,
+single,"single L20, seqs=8 CUDA Graph",1,8,105.13,45.0,4.5,
+single,"single L20, seqs=8 Graph+MTP(2)",1,8,110.94,45.0,3.8,
+tp2_4k,"TP2, 4k ctx, seqs=8, 64 out",2,8,145.4,32.55,3.38,
+tp2_4k,"TP2, 4k ctx, seqs=8, 512 out",2,8,274.29,26.25,9.09,
+long_context,"TP2, ctx=8192, 1 request, 64 out",2,1,12.86,21.67,3.61,ctx=8192
+long_context,"TP2, ctx=131072, 1 request, 64 out",2,1,0.85,27.38,73.76,ctx=131072
+tp2_4k,"TP2, 4k ctx, seqs=1, 512 out",2,1,45.88,21.37,39.32,
+long_context,"TP2, ctx=261120, 1 request, 64 out",2,1,0.35,33.28,181.55,ctx=261120
+multiturn,8 users x 4 rounds (2k sys + 4k hist),2,8,,,27.05,round1_3_ttft_s=0.51;prefix_hit=0.74
+multiturn,4 users x 3 rounds (8k sys + 16k hist),2,4,,,,round1_3_ttft_s=None;prefix_hit=0.73
+multiturn,16 users x 4 rounds burst,2,16,,,25.98,round1_3_ttft_s=1.14;prefix_hit=0.71
+speculative,"TP2 + DFlash2, seqs=8, 512 out",2,8,266.91,24.86,9.75,accept_len=2.44;accept_rate=0.205
+speculative,"TP2 + DFlash2, seqs=1, 512 out",2,1,81.20,11.83,23.40,accept_len=2.65;accept_rate=0.236

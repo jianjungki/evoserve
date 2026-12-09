@@ -252,8 +252,15 @@ def benchmark_report(
     vllm: str = "vllm",
     tokenizer: str | None = None,
     timeout: float = 1800.0,
+    dataset_path: str | None = None,
 ) -> VLLMBenchmark:
-    """Run ``vllm bench serve`` against a live OpenAI-compatible endpoint."""
+    """Run ``vllm bench serve`` against a live OpenAI-compatible endpoint.
+
+    ``dataset_path`` switches to the ``custom`` JSONL dataset, which carries a
+    real ``prompt`` per row. That is the only way to replay multi-turn traffic:
+    the synthetic ``random`` dataset produces independent prompts, so it never
+    exercises prefix reuse across turns.
+    """
 
     if vllm == "mock":
         from .mock_bench import benchmark_report as mock_report
@@ -281,14 +288,6 @@ def benchmark_report(
             base_url,
             "--model",
             model,
-            "--dataset-name",
-            "random",
-            "--num-prompts",
-            str(num_prompts),
-            "--random-input-len",
-            str(input_len),
-            "--random-output-len",
-            str(output_len),
             "--seed",
             str(seed),
             "--save-result",
@@ -296,6 +295,33 @@ def benchmark_report(
             "--result-filename",
             str(out),
         ]
+        if dataset_path:
+            # The custom dataset supplies prompt and output length per row.
+            cmd.extend(
+                [
+                    "--dataset-name",
+                    "custom",
+                    "--dataset-path",
+                    dataset_path,
+                    "--num-prompts",
+                    str(num_prompts),
+                    "--custom-output-len",
+                    "-1",
+                ]
+            )
+        else:
+            cmd.extend(
+                [
+                    "--dataset-name",
+                    "random",
+                    "--num-prompts",
+                    str(num_prompts),
+                    "--random-input-len",
+                    str(input_len),
+                    "--random-output-len",
+                    str(output_len),
+                ]
+            )
         if request_rate != "inf":
             cmd.extend(["--request-rate", str(request_rate)])
         if max_concurrency is not None:

@@ -1,0 +1,69 @@
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38] 
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38]        █     █     █▄   ▄█
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.35.0rc1.dev133+gf0f2effc1
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/default/Qwen3.8-27B-FP8
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:38] 
+(APIServer pid=15756) INFO 12-09 03:43:38 [startup.py:96] non-default args: {'model_tag': '/models/default/Qwen3.8-27B-FP8', 'host': '127.0.0.1', 'port': 38013, 'model': '/models/default/Qwen3.8-27B-FP8', 'max_model_len': 262144, 'served_model_name': ['Qwen/Qwen3.8-27B-FP8'], 'tensor_parallel_size': 2, 'gpu_memory_utilization': 0.9, 'language_model_only': True, 'max_num_batched_tokens': 32768, 'max_num_seqs': 8, 'speculative_config': {'method': 'dflash', 'model': '/draft', 'num_speculative_tokens': 3}}
+(APIServer pid=15756) INFO 12-09 03:43:38 [model.py:788] Resolved architecture: Qwen3_5ForConditionalGeneration
+(APIServer pid=15756) INFO 12-09 03:43:38 [model.py:2434] Using max model len 262144
+(APIServer pid=15756) INFO 12-09 03:43:47 [model.py:1040] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(APIServer pid=15756) INFO 12-09 03:43:47 [model.py:1097] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+(APIServer pid=15756) ERROR 12-09 03:43:48 [repo_utils.py:126] Error retrieving file list: Repo id must use alphanumeric chars, '-', '_' or '.'. The name cannot start or end with '-' or '.' and the maximum length is 96: '/draft'., retrying 1 of 2
+(APIServer pid=15756) ERROR 12-09 03:43:50 [repo_utils.py:124] Error retrieving file list: Repo id must use alphanumeric chars, '-', '_' or '.'. The name cannot start or end with '-' or '.' and the maximum length is 96: '/draft'.
+(APIServer pid=15756) ERROR 12-09 03:43:50 [repo_utils.py:189] Error retrieving file list. Please ensure your `model_name_or_path``repo_type`, `token` and `revision` arguments are correctly set. Returning an empty list.
+Traceback (most recent call last):
+  File "/opt/vllm/bin/vllm", line 10, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py", line 117, in main
+    args.dispatch_function(args)
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/cli/serve.py", line 157, in cmd
+    uvloop.run(run_server(args))
+  File "/opt/vllm/lib/python3.12/site-packages/uvloop/__init__.py", line 96, in run
+    return __asyncio.run(
+           ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/asyncio/runners.py", line 195, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "uvloop/loop.pyx", line 1515, in uvloop.loop.Loop.run_until_complete
+  File "/opt/vllm/lib/python3.12/site-packages/uvloop/__init__.py", line 48, in wrapper
+    return await main
+           ^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py", line 176, in run_server
+    await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py", line 190, in run_server_worker
+    async with build_async_engine_client(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/contextlib.py", line 210, in __aenter__
+    return await anext(self.gen)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py", line 60, in build_async_engine_client
+    async with build_async_engine_client_from_engine_args(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/contextlib.py", line 210, in __aenter__
+    return await anext(self.gen)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/entrypoints/launchers/api_server/entry.py", line 82, in build_async_engine_client_from_engine_args
+    vllm_config = engine_args.create_engine_config(usage_context=usage_context)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/engine/arg_utils.py", line 2684, in create_engine_config
+    speculative_config = self.create_speculative_config(
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/vllm/engine/arg_utils.py", line 2181, in create_speculative_config
+    return SpeculativeConfig(**self.speculative_config)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/vllm/lib/python3.12/site-packages/pydantic/_internal/_dataclasses.py", line 121, in __init__
+    s.__pydantic_validator__.validate_python(ArgsKwargs(args, kwargs), self_instance=s)
+pydantic_core._pydantic_core.ValidationError: 1 validation error for SpeculativeConfig
+  Value error, Invalid repository ID or local directory specified: '/draft'.
+Please verify the following requirements:
+1. Provide a valid Hugging Face repository ID.
+2. Specify a local directory that contains a recognized configuration file.
+   - For Hugging Face models: ensure the presence of a 'config.json'.
+   - For Mistral models: ensure the presence of a 'params.json'.
+ [type=value_error, input_value=ArgsKwargs((), {'model': ...config_format': 'auto'}), input_type=ArgsKwargs]
+    For further information visit https://errors.pydantic.dev/2.14/v/value_error

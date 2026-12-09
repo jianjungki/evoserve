@@ -43,6 +43,44 @@ def test_speculative_config_is_emitted_as_json():
     assert " " not in args[1]
 
 
+def test_dflash_speculative_config_keeps_draft_path():
+    args = candidate_args(
+        {
+            "speculative_config": {
+                "method": "dflash",
+                "model": "/draft",
+                "num_speculative_tokens": 7,
+            }
+        }
+    )
+    assert args[0] == "--speculative-config"
+    payload = json.loads(args[1])
+    assert payload == {
+        "method": "dflash",
+        "model": "/draft",
+        "num_speculative_tokens": 7,
+    }
+
+
+def test_multiround_report_aggregates_rounds():
+    from evoserve.serving.multiround import MultiRoundReport, TurnResult
+
+    report = MultiRoundReport(
+        turns=[
+            TurnResult(0, 0, 27.0, 60.0, 256, True),
+            TurnResult(0, 1, 0.5, 30.0, 256, True),
+            TurnResult(1, 0, 26.0, 58.0, 256, True),
+            TurnResult(1, 1, 0.6, 31.0, 256, True),
+            TurnResult(1, 2, 0.0, 0.0, 0, False),
+        ]
+    )
+    payload = report.to_dict()
+    assert payload["num_ok"] == 4
+    assert payload["num_failed"] == 1
+    assert payload["ttft_by_round_s"]["0"] == pytest.approx(26.5)
+    assert payload["ttft_by_round_s"]["1"] == pytest.approx(0.55)
+
+
 def test_performance_mode_is_forwarded():
     assert candidate_args({"performance_mode": "throughput"}) == [
         "--performance-mode",
