@@ -1,0 +1,7 @@
+/models/default/Qwen3.8-27B-FP8
+/draft
+Qwen/Qwen3.8-27B-FP8
+{"method": "dflash", "model": "/draft", "num_speculative_tokens": 4}
+{"method": "dflash", "model": "/draft", "num_speculative_tokens": 4, "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 16, 0]]}
+NVIDIA L20, 44000 MiB
+NVIDIA L20, 44000 MiB

@@ -1,0 +1,89 @@
+{
+  "schema": "evoserve-live-reload-v1",
+  "date": "2026-12-09",
+  "cluster": "default",
+  "namespace": "ai-services",
+  "pod": "evoserve-debug-2gpu",
+  "node": "node190",
+  "runtime_image": "test-harbor.vzoom.com/library/evoserve:0.1.11",
+  "vllm": "0.35.0rc1.dev133+gf0f2effc1",
+  "model": "Qwen3.5-9B bf16",
+  "visible_gpus": "CUDA_VISIBLE_DEVICES=0 (one L20 from a 2×L20 test pod)",
+  "changed_weight": {
+    "strategy": "zero the complete stored tensor without changing config or the safetensors header",
+    "tensor": "lm_head.weight",
+    "shard": "model.safetensors-00001-of-00004.safetensors",
+    "tensor_shape": [
+      151936,
+      4096
+    ],
+    "modified_tensor_bytes": 2487255040,
+    "shared_model_volume_modified": false,
+    "separate_writable_checkpoint": true
+  },
+  "server_pid": 17187,
+  "engine_core_pid": 17460,
+  "original_output": {
+    "text": " Paris.\nThe capital of France is Paris.\nThe capital of France is",
+    "token_ids": [
+      11751,
+      13,
+      198,
+      760,
+      6511,
+      314,
+      9338,
+      369,
+      11751,
+      13,
+      198,
+      760,
+      6511,
+      314,
+      9338,
+      369
+    ],
+    "finish_reason": "length"
+  },
+  "modified_output": {
+    "text": "!!!!!!!!!!!!!!!!",
+    "token_ids": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "finish_reason": "length"
+  },
+  "rollback_result": "intentional rejection after candidate generation; rollback verified",
+  "stream": {
+    "status": "complete",
+    "streamed_tokens": 512,
+    "client_stream_duration_s": 14.9069,
+    "first_token_before_update_s": 0.1581,
+    "update_elapsed_s": 4.4687,
+    "model_swap_s": 3.405,
+    "server_pid_preserved": true,
+    "engine_core_pid_preserved": true
+  },
+  "watch": {
+    "status": "healthy",
+    "adopted_weight_version": "step-0101@1796813536759351314",
+    "successful_resume_without_reapply": true,
+    "live_markers_matched": true
+  },
+  "cold_start_s": 84.2169,
+  "boundary_note": "Single-GPU Qwen3.5-9B bf16 only; pause mode keep/clear_cache=true may preempt in-flight requests and recompute their KV state; CLI blue/green requires a production router and is not provided."
+}
