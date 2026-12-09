@@ -251,6 +251,7 @@ def campaign_decision(
     baseline: Mapping[str, Any],
     min_relative_gain: float = 0.02,
     max_ttft_regression: float = 0.20,
+    max_tpot_ms: float | None = None,
 ) -> dict[str, Any]:
     """Choose a winner only when a median gain clears the measured noise.
 
@@ -310,17 +311,21 @@ def campaign_decision(
     objective = "throughput" if tps_gain >= tpot_gain else "tpot"
     ttft_ok = base_ttft <= 0 or ttft_median <= base_ttft * (1.0 + max_ttft_regression)
     tpot_ok = base_tpot <= 0 or tpot_median <= base_tpot * (1.0 + max_ttft_regression)
+    slo_tpot_ok = max_tpot_ms is None or tpot_median <= max_tpot_ms
     promote = (
         base_tpot > 0
         and base_tps > 0
         and gain >= max(min_relative_gain, spread)
         and ttft_ok
         and tpot_ok
+        and slo_tpot_ok
     )
     if not ttft_ok:
         reason = "median TTFT regressed"
     elif not tpot_ok:
         reason = "median TPOT regressed"
+    elif not slo_tpot_ok:
+        reason = f"median TPOT {tpot_median:.1f} ms exceeds SLO {max_tpot_ms:.1f} ms"
     elif promote:
         reason = f"median {objective} gain clears noise"
     else:
@@ -339,6 +344,8 @@ def campaign_decision(
         "tpot_gain": tpot_gain,
         "throughput_gain": tps_gain,
         "run_spread_cv": spread,
+        "slo_tpot_ms": max_tpot_ms,
+        "slo_tpot_ok": slo_tpot_ok,
         "runs": rows,
     }
 

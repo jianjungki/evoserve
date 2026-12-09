@@ -60,14 +60,47 @@ def verify_speculative_equivalence(
     max_tokens: int = 24,
     timeout: float = 300.0,
     enabled: bool = True,
+    _cache: dict[str, dict[str, Any]] = {},  # noqa: B006 — intentional module-level cache
 ) -> dict[str, Any]:
     """Require exact greedy-token parity with the same launch minus speculation."""
 
+
+    # Early returns that do not need backend metadata must come first so that
+    # callers passing `object()` as a stub backend are not broken.
     if "speculative_config" not in candidate_knobs:
         return {"required": False, "passed": True, "reason": "candidate is not speculative"}
     evidence: dict[str, Any] = {"required": True, "passed": False, "samples": []}
     if not enabled:
         return {**evidence, "reason": "token equivalence skipped for diagnostics"}
+
+    # Cache successful verifications by drafter+target+schedule fingerprint so
+    # a re-tested candidate does not pay two extra server launches (~82 s each).
+    import hashlib as _hashlib
+    from .upgrade import _config_fingerprint
+    spec_cfg = candidate_knobs.get("speculative_config") or {}
+    drafter_path = str(spec_cfg.get("model") or "")
+    target_model = str(getattr(backend, "model", "") or "")
+    target_fp = _config_fingerprint(target_model) or target_model
+    drafter_fp = _config_fingerprint(drafter_path) or drafter_path
+    _spec_digest = _hashlib.sha1(
+        json.dumps(spec_cfg, sort_keys=True).encode()
+    ).hexdigest()[:12]
+    cache_key = drafter_fp + "|" + target_fp + "|" + str(max_tokens) + "|" + _spec_digest
+    if enabled and cache_key in _cache:
+        return {**_cache[cache_key], "from_cache": True}
+
+    return _run_speculative_equivalence(backend, candidate_knobs, evidence, max_tokens, timeout, _cache, cache_key)
+
+
+def _run_speculative_equivalence(
+    backend: Any,
+    candidate_knobs: Mapping[str, Any],
+    evidence: dict[str, Any],
+    max_tokens: int,
+    timeout: float,
+    _cache: dict[str, dict[str, Any]],
+    cache_key: str,
+) -> dict[str, Any]:
     spec = candidate_knobs["speculative_config"]
     if not isinstance(spec, Mapping):
         return {**evidence, "error": "speculative_config must be a JSON object"}
@@ -121,6 +154,8 @@ def verify_speculative_equivalence(
         for (concurrency, index), stock_ids in stock.items()
     ]
     evidence["passed"] = all(sample["token_ids_match"] for sample in evidence["samples"])
+    if evidence["passed"]:
+        _cache[cache_key] = {k: v for k, v in evidence.items() if k != "samples"}
     return evidence
 
 

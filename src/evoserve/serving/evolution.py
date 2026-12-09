@@ -87,6 +87,7 @@ class EvolutionConfig:
     max_failure_rate: float = 0.0
     min_relative_gain: float = 0.02
     max_ttft_regression: float = 0.20
+    max_tpot_ms: float | None = None
     max_candidates: int = 8
     explores: int = 1
     min_observed_repeats: int = 2
@@ -235,14 +236,18 @@ def _exploration_knobs(baseline: Mapping[str, Any], existing: Sequence[Mapping[s
         options.append({"enable_prefix_caching": True})
     if baseline.get("enable_chunked_prefill") is False:
         options.append({"enable_chunked_prefill": True})
-    # Scaling the batch beyond the measured baseline risks an OOM on a card that
-    # only just holds the weights. A doubled batch is the only size explored;
-    # the candidate's own measurement (and the launch-failure path) decides it.
-    only_seq = int(baseline.get("max_num_seqs") or 0)
-    if only_seq > 0:
-        options.append({"max_num_seqs": only_seq * 2})
-    if not baseline.get("gpu_memory_utilization"):
-        options.append({"gpu_memory_utilization": 0.90})
+    # A single doubled batch cannot find the bandwidth-bound optimum (the
+    # Qwen3.8-27B sweep plateaued only at seqs=64). Explore a geometric
+    # ladder instead; the launch-failure path prunes whatever does not fit.
+    _SEQS_LADDER = (2, 4, 8, 16, 32, 64)
+    current_seqs = int(baseline.get("max_num_seqs") or 0)
+    for seqs in _SEQS_LADDER:
+        if seqs > current_seqs:
+            options.append({"max_num_seqs": seqs, "enforce_eager": False})
+    current_gmu = float(baseline.get("gpu_memory_utilization") or 0.0)
+    for gmu in (0.90, 0.95):
+        if gmu > current_gmu:
+            options.append({"gpu_memory_utilization": gmu})
     covered = {digest(merge_knobs(baseline, knobs)) for knobs in existing}
     return [option for option in options if digest(merge_knobs(baseline, option)) not in covered]
 
@@ -360,6 +365,7 @@ def _decision(receipts: Sequence[Mapping[str, Any]], baseline: Mapping[str, Any]
         baseline=baseline,
         min_relative_gain=config.min_relative_gain,
         max_ttft_regression=config.max_ttft_regression,
+        max_tpot_ms=config.max_tpot_ms,
     )
 
 
@@ -612,6 +618,7 @@ def config_from_cli(
     min_relative_gain: float = 0.02,
     max_ttft_regression: float = 0.20,
     max_candidates: int = 8,
+    max_tpot_ms: float | None = None,
     explores: int = 1,
     launcher: str = "vllm",
     out: str | Path = "results/evolve",
@@ -637,6 +644,7 @@ def config_from_cli(
         min_relative_gain=min_relative_gain,
         max_ttft_regression=max_ttft_regression,
         max_candidates=max_candidates,
+        max_tpot_ms=max_tpot_ms,
         explores=explores,
         launcher=launch_prefix(launcher),
         out=Path(out),

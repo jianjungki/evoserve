@@ -99,6 +99,7 @@ def test_speculative_token_equivalence_checks_single_and_batched_decode(monkeypa
                 "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 24, 0]],
             },
         },
+        _cache={},
     )
     assert result["passed"] is matches
     assert result["concurrency_levels"] == [1, 4, 8, 9, 16, 24]

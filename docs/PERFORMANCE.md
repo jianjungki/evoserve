@@ -488,3 +488,58 @@ decode 上没有收益；DFlash2 在高并发下是负收益。这三项不必�
 | 改特征工程 | `src/evoserve/serving/evolution.py` | `features_for()` |
 | 改集群入口 | `deploy/run-evolve.sh` | 顶部 env 与 `--manual-seed` |
 | 改资源申请 | `deploy/k8s.yaml` | `resources` / `nodeSelector` |
+
+---
+
+## 附录 B：2026-12-09 工程强化记录
+
+本轮对六处已知问题做了闭合：
+
+### B.1 goodput 保护（`--max-tpot-ms`）
+
+`campaign_decision()` 新增 `max_tpot_ms` 参数。传入后，候选在中位 TPOT 超标时
+**直接拒绝晋级**，哪怕吞吐量提升。CLI 通过 `--max-tpot-ms` 暴露，
+`EvolutionConfig.max_tpot_ms` 持久化到 evolve receipt。
+
+推荐值：交互场景 `--max-tpot-ms 50`；批处理吞吐优先可不设。
+
+### B.2 DFlash 自适应策略边界修正
+
+`deploy/bench_dflash_policy.sh` 中动态调度从
+`[[1,8,4],[9,16,0]]` 改为 `[[1,16,4],[17,64,0]]`。
+
+依据：Qwen3.8-27B-FP8 实测 seqs=16 时固定 draft=4 仍给出 413 tok/s，
+而旧边界在 seqs=9 即切零，损失约 80 tok/s（−19%）。
+
+### B.3 前缀缓存纳入热参（hot-knob）
+
+`upgrade.py::HOT_KNOBS` 新增 `enable_prefix_caching`，热更新时无需重启引擎。
+
+### B.4 投机等价缓存键修正
+
+缓存键由 `drafter|target|max_tokens` 扩充为
+`drafter|target|max_tokens|sha1(speculative_config)[:12]`，
+消除同一模型对、不同调度方案共享缓存导致的伪命中。
+
+### B.5 批大小探索改几何梯队
+
+`_exploration_knobs()` 从"仅翻倍一次"改为遍历梯队
+`{2, 4, 8, 16, 32, 64}` 中大于基线的全部值，并额外探索
+`gpu_memory_utilization=0.95`（原仅 0.90）。
+
+依据：Qwen3.8-27B-FP8 吞吐曲线在 seqs=32 才趋缓、seqs=64 才到带宽瓶颈，
+单次翻倍会错过 440 → 746 tok/s 的完整增益区间。
+
+### B.6 新模型免注册自动检测（`--auto-detect-model`）
+
+`model_spec.py` 新增 `detect_model_spec(model_dir)` 函数：读取本地
+`config.json`，自动推断 `ModelSpec` 全部字段，包括混合注意力层数、MoE
+专家数、FP8/INT4 权重字节数。CLI 通过 `--auto-detect-model <MODEL_DIR>` 使用。
+
+**结果**：新模型上线只需挂载模型目录，不再需要在 `BUILTIN_SERVING_SPECS`
+手写条目再重新构建镜像。
+
+### B.7 测试隔离修复
+
+`test_serving.py` 中参数化测试向 `verify_speculative_equivalence` 传入
+`_cache={}` 以确保每个 parametrize arm 独立，消除跨参数的缓存污染。

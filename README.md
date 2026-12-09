@@ -352,6 +352,30 @@ path borrows from [RSInfer](https://github.com/open-agent-infra/RSInfer) and
 
 ## References
 
+## New-Model Onboarding (2026-12-09)
+
+EvoServe no longer requires a hand-written spec entry per model. Point the
+evolution campaign at any local HuggingFace model directory and the
+`ModelSpec` used for TKCC layout seeding is derived automatically from
+`config.json`:
+
+```bash
+python -m evoserve evolve \
+  --model /models/new-model \
+  --auto-detect-model /models/new-model \
+  --baseline baseline.json
+```
+
+Auto-detection covers dense and MoE checkpoints, hybrid-attention layer
+counts (`full_attn_every_n_layers`), and FP8/INT4 weight precision from the
+quantization config. The other 2026-12-09 hardening changes — the
+`--max-tpot-ms` goodput guard, batch-size geometric exploration ladder
+(2→4→8→16→32→64), the corrected DFlash adaptive policy boundary (draft kept
+at 4 up through concurrency 16), the prefix-cache hot knob, and the
+schedule-sensitive speculative-equivalence cache key — are documented in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) appendix B.
+
+
 The two source papers are
 [TKCC (arXiv:2611.14681)](https://arxiv.org/abs/2611.14681) and
 [InfraRSI (arXiv:2611.11558)](https://arxiv.org/abs/2611.11558); exact table

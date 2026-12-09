@@ -172,6 +172,96 @@ def builtin_model_spec(key: str) -> ModelSpec:
     return spec
 
 
+def detect_model_spec(model_path: str | Path) -> ModelSpec:
+    """Auto-detect a ModelSpec by reading config.json from a local model directory.
+
+    This eliminates per-model manual registration: any HuggingFace-format model
+    directory with a config.json can be loaded without adding a new entry to
+    BUILTIN_SERVING_SPECS.  Fields not present in config.json fall back to
+    sensible defaults so the spec is always complete enough for the cost model.
+    """
+    cfg_path = Path(model_path) / "config.json"
+    if not cfg_path.exists():
+        raise ModelSpecError(
+            f"no config.json found at {cfg_path}; pass a local model directory "
+            "or register the model manually in BUILTIN_SERVING_SPECS"
+        )
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ModelSpecError(f"cannot read {cfg_path}: {exc}") from exc
+
+    # --- architecture sniffing ---
+    # Hybrid-attention models (Qwen3.5/3.8 family) report full-attention layer
+    # count separately; fall back to total layers when the field is absent.
+    layers: int = int(cfg.get("num_hidden_layers", 32))
+    # full_attn_every_n_layers: e.g. 4 means 1-in-4 layers use full attention
+    full_attn_n = cfg.get("full_attn_every_n_layers")
+    if full_attn_n:
+        global_layers = max(1, layers // int(full_attn_n))
+    else:
+        global_layers = int(cfg.get("global_layers", layers))
+
+    hidden: int = int(cfg.get("hidden_size", 4096))
+    # intermediate_size may be a list for MoE; take the first entry
+    ffn_raw = cfg.get("intermediate_size", hidden * 4)
+    ffn: int = int(ffn_raw[0] if isinstance(ffn_raw, list) else ffn_raw)
+    vocab: int = int(cfg.get("vocab_size", 32000))
+    heads: int = int(cfg.get("num_attention_heads", 32))
+    kv_heads: int = int(cfg.get("num_key_value_heads", heads))
+    sliding_window: int = int(cfg.get("sliding_window") or cfg.get("max_window_layers") or 4096)
+
+    # --- expert / MoE ---
+    experts: int = int(cfg.get("num_experts", 0) or cfg.get("num_local_experts", 0))
+    top_k: int = int(cfg.get("num_experts_per_tok", 0) or cfg.get("num_selected_experts", 0))
+    if experts == 1:
+        experts = 0  # treat "1 expert" as dense (HF sometimes writes this)
+        top_k = 0
+
+    # --- weight precision ---
+    quant_cfg = cfg.get("quantization_config") or {}
+    quant_type = str(quant_cfg.get("quant_type", "") or quant_cfg.get("bits", "")).lower()
+    if "fp8" in quant_type or quant_type == "8":
+        bytes_per_weight = 1.0
+    elif "int4" in quant_type or quant_type == "4":
+        bytes_per_weight = 0.5
+    else:
+        bytes_per_weight = 2.0  # bf16/fp16 default
+
+    # --- approximate param count from layer geometry ---
+    # 2 * hidden * ffn * layers  (MLP)  + 4 * hidden^2 * heads/kv_heads * layers (attn)
+    # This is an estimate; override via a JSON spec file when precision matters.
+    attn_b = 4.0 * hidden * hidden * layers / 1e9
+    mlp_b = 2.0 * hidden * ffn * layers * max(top_k, 1) / 1e9
+    params_b_est = round(attn_b + mlp_b, 1) or 7.0
+    # trust config.json if it advertises the count directly
+    params_b: float = float(cfg.get("num_parameters", 0) or params_b_est)
+    active_b: float = float(cfg.get("num_active_params", 0) or params_b_est)
+    if active_b > params_b:
+        active_b = params_b
+
+    model_name: str = str(cfg.get("_name_or_path", "") or Path(model_path).name)
+
+    spec = ModelSpec(
+        name=model_name,
+        layers=layers,
+        hidden=hidden,
+        ffn=ffn,
+        vocab=vocab,
+        params_b=params_b,
+        active_params_b=active_b,
+        experts=experts,
+        top_k=top_k,
+        heads=heads,
+        kv_heads=kv_heads,
+        sliding_window=sliding_window,
+        global_layers=global_layers,
+        bytes_per_weight=bytes_per_weight,
+        bytes_per_kv=2.0,
+    )
+    validate_model_spec(spec)
+    return spec
+
 def safe_starts(key: str) -> tuple[ParallelConfig, ...]:
     """Verified-by-hand seed layouts for hybrid-attention or off-table models."""
 
@@ -284,6 +374,7 @@ __all__ = [
     "SAFE_STARTS",
     "ModelSpecError",
     "builtin_model_spec",
+    "detect_model_spec",
     "layout_to_knobs",
     "load_model_spec",
     "model_spec_from_mapping",

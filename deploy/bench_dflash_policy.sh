@@ -77,7 +77,7 @@ run_arm() {
 }
 
 spec=$(python -c 'import json, sys; print(json.dumps(dict(method="dflash", model=sys.argv[1], num_speculative_tokens=4)))' "$DRAFT")
-dynamic=$(python -c 'import json, sys; spec = json.loads(sys.argv[1]); spec["num_speculative_tokens_per_batch_size"] = [[1, 8, 4], [9, 16, 0]]; print(json.dumps(spec))' "$spec")
+dynamic=$(python -c 'import json, sys; spec = json.loads(sys.argv[1]); spec["num_speculative_tokens_per_batch_size"] = [[1, 16, 4], [17, 64, 0]]; print(json.dumps(spec))' "$spec")
 python -c 'import importlib.metadata; print(importlib.metadata.version("vllm"))' > "$OUT/vllm-version.txt"
 { printf '%s\n' "$MODEL" "$DRAFT" "$SERVED" "$spec" "$dynamic"; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; } > "$OUT/environment.txt"
 run_arm plain

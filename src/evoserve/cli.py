@@ -73,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(set(PAPER_MODELS) | set(BUILTIN_SERVING_SPECS)),
         help="use a paper ModelSpec instead of --model-spec-json",
     )
+    evolve.add_argument(
+        "--auto-detect-model",
+        type=Path,
+        metavar="MODEL_DIR",
+        help="auto-detect ModelSpec from config.json in a local HuggingFace model directory",
+    )
     evolve.add_argument("--gpus", type=int, default=8)
     # Keep this list derived from the cost model so a new SKU cannot be
     # offered by the model layer and rejected by argparse.
@@ -88,6 +94,17 @@ def main(argv: list[str] | None = None) -> int:
     evolve.add_argument("--min-relative-gain", type=float, default=0.02)
     evolve.add_argument("--max-ttft-regression", type=float, default=0.20)
     evolve.add_argument("--max-candidates", type=int, default=8)
+    evolve.add_argument(
+        "--max-tpot-ms",
+        type=float,
+        default=None,
+        metavar="MS",
+        help=(
+            "hard TPOT SLO in ms; a candidate whose median TPOT exceeds this is never "
+            "promoted even if it beats baseline throughput (goodput guard). "
+            "Example: --max-tpot-ms 50 rejects seqs=64/TPOT=58ms for latency-sensitive use."
+        ),
+    )
     evolve.add_argument("--skip-token-equivalence", dest="token_equivalence", action="store_false", default=True, help="skip exact greedy token-ID parity checks for speculative candidates and final retest")
     evolve.add_argument(
         "--explores",
@@ -186,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "evolve":
-        from .serving.model_spec import ModelSpecError, builtin_model_spec, load_model_spec
+        from .serving.model_spec import ModelSpecError, builtin_model_spec, detect_model_spec, load_model_spec
         from .serving.proposals import AgentProposal, ProposalError, load_proposals, run_proposal_command
         from .serving.evolution import EvolutionCampaignError, config_from_cli, run_evolution_campaign
         from .serving.vllm import load_signer
@@ -220,13 +237,16 @@ def main(argv: list[str] | None = None) -> int:
                         },
                     )
                 )
-            if args.model_spec_json and args.builtin_model:
-                parser.error("use either --model-spec-json or --builtin-model, not both")
+            exclusive = sum([bool(args.model_spec_json), bool(args.builtin_model), bool(args.auto_detect_model)])
+            if exclusive > 1:
+                parser.error("use at most one of --model-spec-json, --builtin-model, --auto-detect-model")
             spec = None
             if args.model_spec_json:
                 spec = load_model_spec(args.model_spec_json)
             elif args.builtin_model:
                 spec = builtin_model_spec(args.builtin_model)
+            elif args.auto_detect_model:
+                spec = detect_model_spec(args.auto_detect_model)
             config = config_from_cli(
                 model=args.model,
                 baseline_path=args.baseline,
@@ -243,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                 min_relative_gain=args.min_relative_gain,
                 max_ttft_regression=args.max_ttft_regression,
                 max_candidates=args.max_candidates,
+                max_tpot_ms=args.max_tpot_ms,
                 explores=args.explores,
                 launcher=args.launcher,
                 out=args.out,
