@@ -1,0 +1,14 @@
+{
+  "root": "/work/ckpts",
+  "adopted": "/work/ckpts/step-0101",
+  "server": "http://127.0.0.1:8000",
+  "adoptions": [
+    {
+      "path": "/work/ckpts/step-0101",
+      "rung": "WEIGHT_SWAP",
+      "applied": true,
+      "drain_s": 2.815,
+      "reason": "same architecture, new weights: drain, reload in place, resume"
+    }
+  ]
+}

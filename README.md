@@ -5,13 +5,16 @@ self-improvement loop: an external agent proposes a change, a real vLLM server
 is measured, the evidence is verified, the result is learned, and the winning
 configuration is retested in a fresh process before it is promoted.
 
-EvoServe is built from three sources:
+EvoServe is built from three sources, plus two reference implementations that
+shaped the live-upgrade path:
 
 | Source | Role in EvoServe |
 | :--- | :--- |
 | [InferRSI](https://github.com/InferMatrixLab/InferRSI) | The agent/evidence boundary: external proposals, a frozen baseline, signed receipts, retained evidence, and an independent final retest |
 | [InfraRSI (arXiv:2611.11558)](https://arxiv.org/abs/2611.11558) | The statistical search: multi-start initialization, a Cholesky time model, a right-censored Tobit memory ledger, experience transfer, and noise-gated promotion |
 | [TKCC (arXiv:2611.14681)](https://arxiv.org/abs/2611.14681) | The layout cost model: parallelism ranking by TPM, legal layout → vLLM flags, and a persistent measurement session |
+| [RSInfer](https://github.com/open-agent-infra/RSInfer) | The state/logic split behind live upgrades: durable weights and graphs, reloadable logic, and a minimal derived change set |
+| [SpecPilot](https://github.com/StargazerX0/SpecPilot) | Verification discipline for accelerated paths: an accelerated configuration is only kept when its output matches the stock path |
 
 The internal loop is called **RISE**:
 
@@ -64,6 +67,22 @@ concurrency, not the papers' training or multi-chip claims. See
 
 Where the remaining headroom is — and which knobs need new harness support —
 is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+### Live upgrade without a restart
+
+`evoserve upgrade` splits a change set into five rungs and executes the cheapest
+sound one: a scheduler rebind, an in-place `reload_weights` behind
+`pause(mode=keep)`, or an overlapped blue/green cutover. A quantisation change is
+refused rather than silently corrupting output. `evoserve watch` closes the loop:
+it polls a checkpoint directory and adopts each new same-geometry checkpoint
+automatically, verifies the engine still generates, and rolls back if it does not.
+
+![Live upgrade ladder](results/live-upgrade-ladder.png)
+
+Measured on the test cluster, a 7B weight swap stalled the queue for **2.83 s**
+against a **252 s** cold restart, with the serving PID unchanged. See
+[results/live-upgrade.md](results/live-upgrade.md) for the receipts and
+[docs/LIVE_UPGRADE.md](docs/LIVE_UPGRADE.md) for the mechanism and its limits.
 
 ### Simulated paper reproduction
 
@@ -213,6 +232,8 @@ src/evoserve/
     evolution.py        RISE loop: proposals + InfraRSI learning + TKCC seeds
     proposals.py        external agent proposal boundary
     vllm.py             real vLLM process manager and receipt builder
+    upgrade.py          5-rung planner: no-op, hot knob, weight swap, blue/green, restart
+    upgrade_runner.py   pause → reload_weights → resume, and a blue/green proxy
   experiments.py        end-to-end campaigns + figures
   ablations.py          tolerance, transfer, verifier-audit, TKCC context ablations
 ```
@@ -255,7 +276,10 @@ claimed mechanism to the function that implements it, and
 [FIDELITY.md](FIDELITY.md) for the honest reproduction boundary.
 See [docs/RELATED_WORK.md](docs/RELATED_WORK.md) for a factual comparison with
 [InferMatrixLab/InferRSI](https://github.com/InferMatrixLab/InferRSI): EvoServe
-builds on its evidence boundary, but the two systems are not the same.
+builds on its evidence boundary, but the two systems are not the same. See
+[docs/RSINFER_SPECPILOT.md](docs/RSINFER_SPECPILOT.md) for what the live-upgrade
+path borrows from [RSInfer](https://github.com/open-agent-infra/RSInfer) and
+[SpecPilot](https://github.com/StargazerX0/SpecPilot), and what it does not.
 
 ## References
 

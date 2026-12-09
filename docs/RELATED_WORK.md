@@ -5,6 +5,12 @@ with **EvoServe**. The short version: **they operate in the same problem
 family, but they are not the same system, and InferRSI is not a reproduction of
 either paper integrated into EvoServe.**
 
+Two other projects shaped the live-upgrade path and are covered separately in
+[RSINFER_SPECPILOT.md](RSINFER_SPECPILOT.md):
+[RSInfer](https://github.com/open-agent-infra/RSInfer) (state/logic split) and
+[SpecPilot](https://github.com/StargazerX0/SpecPilot) (verify an accelerated path
+against the stock one). Neither is vendored here.
+
 ## What each project is
 
 **InferRSI** is an engineering platform for inference optimization. It helps a

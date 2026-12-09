@@ -54,9 +54,12 @@ matching vLLM's EP-group semantics.
 
 ## What is *not* claimed
 
-- **No real TKCC hot reload.** vLLM launch changes generally require a new
-  process. Repeats of one candidate share a process; a new candidate and the
-  final retest get a fresh process. The evidence says
+- **No general TKCC hot reload.** A checkpoint with the same geometry can now
+  be reloaded in place (`evoserve upgrade`, rung 2); see
+  [LIVE_UPGRADE.md](LIVE_UPGRADE.md). Everything else — parallel layout,
+  quantisation, model family — still needs a new process, and the planner says
+  so. Repeats of one candidate share a process; a new candidate and the final
+  retest get a fresh process, and the evidence says
   `persistent_session: true` only for the repeated-same-config case.
 - **No fabricated memory evidence.** The Tobit ledger is implemented and tested
   in the training simulator, but this serving path does not invent GPU memory

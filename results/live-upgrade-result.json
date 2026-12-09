@@ -1,0 +1,35 @@
+{
+  "applied": true,
+  "plan": {
+    "changed": {},
+    "needs_drain": true,
+    "needs_new_process": false,
+    "reason": "same architecture, new weights: drain, reload in place, resume",
+    "recapture_graphs": false,
+    "reload": [
+      "weights"
+    ],
+    "rung": 2,
+    "rung_name": "WEIGHT_SWAP"
+  },
+  "result": {
+    "drain_s": 2.834,
+    "pause_s": 0.048,
+    "plan": {
+      "changed": {},
+      "needs_drain": true,
+      "needs_new_process": false,
+      "reason": "same architecture, new weights: drain, reload in place, resume",
+      "recapture_graphs": false,
+      "reload": [
+        "weights"
+      ],
+      "rung": 2,
+      "rung_name": "WEIGHT_SWAP"
+    },
+    "reload_s": 2.786,
+    "resume_s": 0.004,
+    "strategy": "in_place",
+    "weight_checksum_match": true
+  }
+}

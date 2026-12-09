@@ -22,6 +22,8 @@ Nothing in this path is simulated.
 | `tools/promote_baseline.py` | Re-roots the next round on a promoted receipt |
 | `proposals-27b.json` | Hand-written 27B candidates (batching, MTP, CUDA Graph) |
 | `candidates-27b-r2.json` | Round-2 `serve --candidate-json` combinations |
+| `live-upgrade-test.sh` | One real `pause → reload_weights → resume` on a 7B server |
+| `watch-upgrade-test.sh` | Publishes a new checkpoint and checks the watcher adopts it |
 
 ## 1. Build and push the image
 
@@ -141,3 +143,21 @@ benchmark. **vLLM-Omni** is an extension for multi-stage image/video/audio
 models, not a faster general replacement; a text benchmark cannot validate its
 multimodal output quality, so `evolve` refuses Omni models rather than promote
 one on a text-only gate. See [../docs/VLLM_BACKEND.md](../docs/VLLM_BACKEND.md).
+
+## 8. Live upgrade on the cluster
+
+Both scripts assume a GPU pod with `/work` and `/models` mounted (the
+`evoserve-dflash` pod is enough) and run from inside it:
+
+```bash
+bash /tmp/live-upgrade-test.sh    # single swap, prints drain_s
+bash /tmp/watch-upgrade-test.sh   # continuous adoption of step-0101
+```
+
+The image has no `curl`; both scripts use `/opt/vllm/bin/python` for every HTTP
+call. Results land in `/work/results/live-upgrade/`, and the two JSON receipts
+are what `deploy/tools/plot_upgrade.py` plots.
+
+`VLLM_SERVER_DEV_MODE=1` is mandatory. Without it the RL and dev routers are not
+mounted, `/pause` and `/collective_rpc` return 404, and the only remaining
+option is a restart.

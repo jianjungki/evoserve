@@ -97,6 +97,44 @@ def main(argv: list[str] | None = None) -> int:
     evolve.add_argument("--out", default="results/evolve")
     evolve.add_argument("--experience", type=Path, help="persistent ExperienceBank JSON")
     evolve.add_argument("--key", default=".evoserve-harness-key")
+
+    upgrade = sub.add_parser(
+        "upgrade",
+        help="plan or apply a live model/config change without a full restart",
+    )
+    upgrade.add_argument("--current-knobs", type=Path, help="JSON of the running configuration")
+    upgrade.add_argument("--proposed-knobs", type=Path, help="JSON of the target configuration")
+    upgrade.add_argument("--current-model", help="checkpoint currently loaded")
+    upgrade.add_argument("--proposed-model", help="checkpoint to load")
+    upgrade.add_argument("--server", help="base URL of the live vllm serve endpoint")
+    upgrade.add_argument("--weights-path", help="checkpoint directory for an in-place reload")
+    upgrade.add_argument("--weight-version", help="version tag to confirm after the reload")
+    upgrade.add_argument(
+        "--in-process",
+        action="store_true",
+        help="the engine object is owned in-process, so scheduler knobs can be rebound",
+    )
+    upgrade.add_argument(
+        "--apply",
+        action="store_true",
+        help="execute the plan; without this the command is a dry run",
+    )
+    upgrade.add_argument("--timeout", type=float, default=600.0)
+    upgrade.add_argument("--out", help="write the plan/result JSON here")
+
+    watch = sub.add_parser(
+        "watch",
+        help="poll for new checkpoints and reload them into a live server",
+    )
+    watch.add_argument("--checkpoints", type=Path, required=True)
+    watch.add_argument("--current-model", required=True)
+    watch.add_argument("--server", required=True)
+    watch.add_argument("--served-model-name", required=True)
+    watch.add_argument("--poll", type=float, default=30.0)
+    watch.add_argument("--settle-polls", type=int, default=1)
+    watch.add_argument("--timeout", type=float, default=1800.0)
+    watch.add_argument("--max-polls", type=int)
+    watch.add_argument("--out", help="write the adoption log here")
     args = parser.parse_args(argv)
 
     if args.command == "run":
@@ -221,7 +259,106 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+    if args.command == "upgrade":
+        from .serving.upgrade import plan_upgrade
+        from .serving.upgrade_runner import (
+            BlueGreenProxy,
+            UpgradeError,
+            apply_blue_green,
+            apply_in_place,
+            warmup_completion,
+        )
+
+        current = _read_knobs(args.current_knobs)
+        proposed = _read_knobs(args.proposed_knobs)
+        plan = plan_upgrade(
+            current,
+            proposed,
+            current_model=args.current_model,
+            proposed_model=args.proposed_model,
+            remote=not args.in_process,
+        )
+        payload: dict = {"plan": plan.to_dict(), "applied": False}
+        if args.apply:
+            try:
+                if plan.rung.name == "WEIGHT_SWAP":
+                    if not args.server:
+                        parser.error("--server is required to apply a weight swap")
+                    result = apply_in_place(
+                        args.server,
+                        plan,
+                        weights_path=args.weights_path or args.proposed_model or "",
+                        weight_version=args.weight_version,
+                        timeout=args.timeout,
+                    )
+                    payload |= {"applied": True, "result": result.to_dict()}
+                elif plan.rung.name == "BLUE_GREEN":
+                    if not args.server or not args.proposed_model:
+                        parser.error("--server and --proposed-model are required for blue/green")
+                    backend = _upgrade_backend(args.proposed_model, proposed)
+                    proxy = BlueGreenProxy(upstream=args.server).start()
+                    replica = backend.start_replica(proposed)
+                    served = str(proposed.get("served_model_name") or args.proposed_model)
+                    try:
+                        result = apply_blue_green(
+                            plan,
+                            proxy=proxy,
+                            start_replica=lambda: replica.base_url,
+                            stop_replica=replica.stop,
+                            warmup=lambda url: warmup_completion(url, served),
+                            health_timeout=args.timeout,
+                        )
+                    finally:
+                        replica.stop()
+                        proxy.stop()
+                    payload |= {"applied": True, "result": result.to_dict()}
+                else:
+                    payload |= {"applied": False, "reason": "plan needs no live action"}
+            except UpgradeError as exc:
+                parser.error(str(exc))
+                return 2
+        text = json.dumps(payload, indent=2, sort_keys=True)
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
+    if args.command == "watch":
+        from .serving.watch import CheckpointWatcher
+
+        watcher = CheckpointWatcher(
+            args.checkpoints,
+            current_model=args.current_model,
+            base_url=args.server,
+            server_model=args.served_model_name,
+            poll_s=args.poll,
+            settle_polls=args.settle_polls,
+            timeout=args.timeout,
+        )
+        try:
+            watcher.run(max_polls=args.max_polls)
+        except KeyboardInterrupt:
+            pass
+        text = json.dumps(watcher.to_dict(), indent=2)
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
     return 1
+
+
+def _read_knobs(path: Path | None) -> dict:
+    if path is None:
+        return {}
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    return dict(payload.get("knobs", payload))
+
+
+def _upgrade_backend(model: str, knobs: dict):
+    from .serving.vllm import VLLMBackend
+
+    return VLLMBackend(model=model, dev_mode=bool(knobs.get("dev_mode")), host="127.0.0.1")
 
 
 def _parse_candidates(values: list[str], path: Path | None) -> list[dict]:

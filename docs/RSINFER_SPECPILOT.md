@@ -1,0 +1,87 @@
+# RSInfer and SpecPilot: what is worth borrowing
+
+Both projects are adjacent to EvoServe but solve different halves of the same
+problem. RSInfer asks *how do you change a serving engine while it runs*;
+SpecPilot asks *how do you know an accelerated path is still correct*. EvoServe
+needs both answers, and copies neither implementation.
+
+## [RSInfer](https://github.com/open-agent-infra/RSInfer)
+
+RSInfer's structure, as documented in its repository and in arXiv 2612.05815:
+
+```
+engine/framework.toml      microkernel (~10k LoC)
+  10 State Units           weights, HBM pools, NCCL comms, ledgers
+  34 Logic Units           models, layers, kernels, schedulers, frontends
+  6 edge types             data / call / state / derive / ctrl / decl
+  3 binding modes          Live / By-Address / By-Value
+  7-rung Action Ladder     cheapest sound apply for a given change set
+```
+
+Its reported numbers: a config toggle applies in 1.00 s (71–98× faster than a
+restart), a policy or scheduler edit in 1.41–1.54 s (45–69×), and a full weight
+swap in 26.6 s (parity with a restart). It reports 95 live applies and zero
+restarts across 6 hours on DS-V4.1. The commit/rollback protocol is modelled in
+TLA+.
+
+The important claim is not the constant factor on a weight swap — a weight swap
+still costs a weight swap. It is that **most changes are not weight swaps**, and
+those changes should never pay startup cost. That is exactly the split EvoServe
+implements in `serving/upgrade.py`, collapsed onto what a stock vLLM process can
+actually do:
+
+| RSInfer | EvoServe |
+| :--- | :--- |
+| State Units survive reload | weights, tokenizer, CUDA graphs and KV allocator stay in the process |
+| Logic Units reload in seconds | scheduler knob rebind (rung 1) or new replica (rung 3) |
+| `core.deps` derives the minimal safe change set | `plan_upgrade()` diffs knobs and checkpoint geometry |
+| ladder decides *whether to drain* | `Rung.needs_drain` / `needs_new_process` |
+| full weight swap ≈ restart cost | rung 2 is a disk read + in-place copy, no graph capture |
+
+What EvoServe deliberately does **not** do is re-architect vLLM into a
+microkernel. Replacing a 10k-LoC engine core is a research project; the live
+upgrade path here works with the routes vLLM already ships, and is honest about
+the rungs it cannot cross.
+
+## [SpecPilot](https://github.com/StargazerX0/SpecPilot)
+
+SpecPilot (arXiv 2611.02501) is an SGLang-based system for self-improving
+speculative decoding. Three mechanisms matter here:
+
+1. **Cost model → gap discovery.** It predicts where the current draft path
+   loses and only explores there, instead of blind sweeps.
+2. **Token forcing.** Every generated token is checked against the stock path.
+   An accelerated configuration that changes output is rejected, no matter how
+   fast it is.
+3. **Structured memory.** Validated mechanisms survive across rounds and
+   deployments, so later work starts from a known-good base.
+
+Item 2 is the one EvoServe should adopt next. Our own DFlash2 sweep found a
+non-monotonic result — `num_speculative_tokens=4` gains 12% median at 8
+sequences and loses 26% at 16 — which is precisely the kind of configuration a
+cost model should predict and a token-forcing gate should verify before it is
+promoted. Item 3 is already the shape of `ExperienceBank`.
+
+SpecPilot's two-level verification (TLV) lets its acceptance threshold exceed
+the 16-token draft block (4.65 → 13.08 tokens accepted, 2.24× over stock). That
+result is specific to its SGLang runtime and is **not** reproduced here.
+
+## What EvoServe takes from each
+
+| Decision | Source |
+| :--- | :--- |
+| Separate state from logic before choosing an upgrade mechanism | RSInfer |
+| Derive the change set, then pick the cheapest rung | RSInfer |
+| Drain only when the live graphs/geometry are invalid | RSInfer |
+| Refuse a change the process cannot absorb | RSInfer |
+| Verify an accelerated path against the stock path | SpecPilot |
+| Keep validated mechanisms across campaigns | SpecPilot (via `ExperienceBank`) |
+
+## What neither project gives you
+
+- A guarantee that a same-geometry reload is numerically identical. That needs
+  SpecPilot-style token forcing against the pre-reload server; it is listed as
+  future work in [LIVE_UPGRADE.md](LIVE_UPGRADE.md).
+- Multi-node weight reload. RSInfer's State Units handle this; a stock vLLM
+  process requires every rank to see the same checkpoint path.
+- Any claim about quantization changes. Both systems treat those as a rebuild.

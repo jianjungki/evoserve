@@ -98,6 +98,8 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         "served_model_name": "--served-model-name",
         "performance_mode": "--performance-mode",
     }
+    # Launch-time switches this harness consumes itself, not vLLM flags.
+    harness_only = {"dev_mode", "model"}
     # Flags whose value is a JSON object rather than a scalar. vLLM parses this
     # argument with ``json.loads``, so a Python ``repr`` would be rejected.
     json_flags = {
@@ -113,6 +115,8 @@ def candidate_args(knobs: Mapping[str, Any]) -> list[str]:
         "omni": "--omni",
     }
     for key, value in knobs.items():
+        if key in harness_only:
+            continue
         if key in flags:
             if value:
                 args.append(flags[key])
@@ -346,6 +350,30 @@ class ServingReceipt:
 
 
 @dataclasses.dataclass
+class Replica:
+    """A live ``vllm serve`` process that outlives a single measurement.
+
+    Blue/green upgrades need exactly this: a second server that is warm and
+    healthy before traffic is moved onto it. Measurements keep using the
+    shorter ``run_repeated`` path.
+    """
+
+    base_url: str
+    process: subprocess.Popen[str]
+    log_path: Path
+    port: int
+    startup_s: float
+
+    def stop(self, *, timeout: float = 30.0) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=10)
+
+
+@dataclasses.dataclass
 class VLLMBackend:
     """Launch, measure, and stop a real vLLM server for one candidate.
 
@@ -361,6 +389,7 @@ class VLLMBackend:
     start_timeout: float = 900.0
     log_dir: Path = Path("results/serving")
     signer: ReceiptSigner | None = None
+    dev_mode: bool = False
 
     def __post_init__(self) -> None:
         self.launcher = tuple(self.launcher)
@@ -382,6 +411,11 @@ class VLLMBackend:
                 f"{self.model} is an omni-modality model and needs 'omni: true'; "
                 "vLLM's text benchmark cannot validate its image/audio/video outputs"
             )
+        if knobs.get("dev_mode"):
+            # ``/pause``, ``/collective_rpc`` and the RL weight-transfer routes
+            # are only mounted in dev mode. They are what make a live reload
+            # possible; without them every change is a restart.
+            self.dev_mode = True
         return [
             *self.launcher,
             "serve",
@@ -441,50 +475,30 @@ class VLLMBackend:
         if repeats < 1:
             raise ValueError("repeats must be >= 1")
         knobs = dict(knobs or {})
-        port = self.port or _free_port()
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.log_dir / f"{new_attempt_id()}.log"
-        command = self.serve_command(knobs, port=port)
+        replica = self.start_replica(knobs, env=env)
+        try:
+            benches = [
+                benchmark_report(
+                    base_url=replica.base_url,
+                    model=str(knobs.get("served_model_name") or self.model),
+                    num_prompts=num_prompts,
+                    input_len=input_len,
+                    output_len=output_len,
+                    request_rate=request_rate,
+                    max_concurrency=max_concurrency,
+                    seed=seed + run_index,
+                    vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
+                    tokenizer=self.model if Path(self.model).is_dir() else None,
+                )
+                for run_index in range(repeats)
+            ]
+        finally:
+            replica.stop()
+
+        command = self.serve_command(knobs, port=replica.port)
         flags = candidate_args(knobs)
-        environment = dict(os.environ)
-        environment.update(env or {})
-        with open(log_path, "w", encoding="utf-8") as log:
-            log.write("$ " + " ".join(command) + "\n")
-            log.flush()
-            process = subprocess.Popen(
-                command,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env=environment,
-            )
-            started = time.monotonic()
-            try:
-                _wait_ready(f"http://{self.host}:{port}", process, timeout=self.start_timeout, log_path=log_path)
-                startup_s = time.monotonic() - started
-                served = str(knobs.get("served_model_name") or self.model)
-                benches = [
-                    benchmark_report(
-                        base_url=f"http://{self.host}:{port}",
-                        model=served,
-                        num_prompts=num_prompts,
-                        input_len=input_len,
-                        output_len=output_len,
-                        request_rate=request_rate,
-                        max_concurrency=max_concurrency,
-                        seed=seed + run_index,
-                        vllm="mock" if self.backend_name == "mock" else (self.launcher[0] if self.launcher else "vllm"),
-                        tokenizer=self.model if Path(self.model).is_dir() else None,
-                    )
-                    for run_index in range(repeats)
-                ]
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=10)
+        startup_s = replica.startup_s
+        log_path = replica.log_path
 
         assert self.signer is not None
         receipts: list[ServingReceipt] = []
@@ -515,6 +529,54 @@ class VLLMBackend:
             }
             receipts.append(ServingReceipt(self.signer.sign(receipt)))
         return receipts
+
+    def start_replica(
+        self,
+        knobs: Mapping[str, Any] | None = None,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> Replica:
+        """Launch a server and return it once it answers ``/health``."""
+
+        knobs = dict(knobs or {})
+        port = self.port or _free_port()
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.log_dir / f"{new_attempt_id()}.log"
+        command = self.serve_command(knobs, port=port)
+        environment = dict(os.environ)
+        environment.update(env or {})
+        if knobs.get("dev_mode") or self.dev_mode:
+            environment.setdefault("VLLM_SERVER_DEV_MODE", "1")
+        log = open(log_path, "w", encoding="utf-8")
+        log.write("$ " + " ".join(command) + "\n")
+        log.flush()
+        process = subprocess.Popen(
+            command,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=environment,
+        )
+        # The child owns its own descriptor; keeping the parent handle open
+        # would leak one file per launch.
+        log.close()
+        started = time.monotonic()
+        try:
+            _wait_ready(f"http://{self.host}:{port}", process, timeout=self.start_timeout, log_path=log_path)
+        except Exception:
+            process.terminate()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+        return Replica(
+            base_url=f"http://{self.host}:{port}",
+            process=process,
+            log_path=log_path,
+            port=port,
+            startup_s=time.monotonic() - started,
+        )
 
 
 @dataclasses.dataclass
