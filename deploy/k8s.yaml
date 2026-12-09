@@ -40,7 +40,7 @@ spec:
         gpu-group: L20
       containers:
         - name: runner
-          image: test-harbor.vzoom.com/library/evoserve:0.1.10
+          image: test-harbor.vzoom.com/library/evoserve:0.1.15
           imagePullPolicy: IfNotPresent
           command: ["bash", "/opt/evoserve/deploy/run-evolve.sh"]
           env:

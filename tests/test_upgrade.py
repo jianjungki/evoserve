@@ -12,6 +12,7 @@ from evoserve.serving.upgrade import Rung, model_family, plan_upgrade, weight_ve
 from evoserve.serving.upgrade_runner import (
     BlueGreenProxy,
     UpgradeError,
+    WeightSwapError,
     apply_blue_green,
     apply_in_place,
 )
@@ -65,13 +66,24 @@ def test_same_config_under_different_names_is_a_weight_swap(tmp_path):
     assert plan.rung is Rung.WEIGHT_SWAP
 
 
+def test_different_tokenizer_requires_a_new_process(tmp_path):
+    first = tmp_path / "step-100"
+    second = tmp_path / "step-200"
+    for checkpoint in (first, second):
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text('{"model_type":"qwen3_5"}')
+    (first / "tokenizer.json").write_text('{"vocab":{"old":0}}')
+    (second / "tokenizer.json").write_text('{"vocab":{"new":0}}')
+    assert plan_upgrade({}, {}, current_model=first, proposed_model=second).rung is Rung.BLUE_GREEN
+
+
 @pytest.mark.parametrize(
     ("before", "after", "rung"),
     [
         ({}, {}, Rung.NOOP),
         ({"max_num_seqs": 8}, {"max_num_seqs": 16}, Rung.BLUE_GREEN),
         ({"max_num_seqs": 8}, {"max_num_seqs": 8}, Rung.NOOP),
-        ({"quantization": "fp8"}, {"quantization": "awq"}, Rung.RESTART_ONLY),
+        ({"quantization": "fp8"}, {"quantization": "awq"}, Rung.BLUE_GREEN),
         ({"kv_cache_dtype": "auto"}, {"kv_cache_dtype": "fp8"}, Rung.BLUE_GREEN),
         ({"tensor_parallel_size": 1}, {"tensor_parallel_size": 2}, Rung.BLUE_GREEN),
         ({"enable_prefix_caching": False}, {"enable_prefix_caching": True}, Rung.BLUE_GREEN),
@@ -89,14 +101,31 @@ def test_in_process_scheduler_knob_is_rung_one():
     assert plan.rung.needs_drain is False
 
 
-def test_same_family_weight_swap_is_rung_two():
+def test_matching_names_alone_require_a_new_replica():
     plan = plan_upgrade(
         {"model": "/models/Qwen3.8-27B-FP8-v2"},
         {"model": "/models/Qwen3.8-27B-FP8-v3"},
     )
-    assert plan.rung is Rung.WEIGHT_SWAP
-    assert plan.reload == ("weights",)
-    assert plan.recapture_graphs is False
+    assert plan.rung is Rung.BLUE_GREEN
+
+
+@pytest.fixture
+def swap_plan(tmp_path):
+    current = tmp_path / "active"
+    proposed = tmp_path / "candidate"
+    for checkpoint in (current, proposed):
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text('{"model_type":"qwen3_5","text_config":{"head_dim":256}}')
+    return plan_upgrade({}, {}, current_model=current, proposed_model=proposed)
+
+
+def test_changed_launch_setting_requires_a_new_replica(swap_plan):
+    plan = plan_upgrade(
+        {"speculative_config": {"method": "dflash", "num_speculative_tokens": 4}},
+        {"speculative_config": {"method": "dflash", "num_speculative_tokens": 2}},
+        current_model=swap_plan.current_model, proposed_model=swap_plan.proposed_model,
+    )
+    assert plan.rung is Rung.BLUE_GREEN
 
 
 def test_different_family_is_blue_green():
@@ -114,7 +143,9 @@ class _RecordingServer:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict | None]] = []
-        self.fail_rpc = False
+        self.fail_weights = set()
+        self.version = None
+        self.pause_queries = []
         record = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -134,18 +165,20 @@ class _RecordingServer:
                 payload = json.loads(self.rfile.read(length)) if length else None
                 path = self.path.split("?")[0]
                 record.calls.append((path, payload))
-                if path == "/collective_rpc" and record.fail_rpc:
+                if path == "/pause":
+                    record.pause_queries.append(self.path)
+                if path == "/collective_rpc" and payload["kwargs"]["weights_path"] in record.fail_weights:
                     self._reply({"error": "reload failed"}, 500)
-                elif path == "/weight_info":
-                    self._reply({"weight_version": "9"})
                 else:
+                    if path == "/update_weight_version":
+                        record.version = payload["new_version"]
                     self._reply({"status": "ok"})
 
             def do_GET(self):
                 path = self.path.split("?")[0]
                 record.calls.append((path, None))
                 if path == "/weight_info":
-                    self._reply({"weight_version": "9"})
+                    self._reply({"weight_version": record.version})
                 elif path == "/health":
                     self._reply({"status": "ok"})
                 else:
@@ -161,53 +194,82 @@ class _RecordingServer:
         self.httpd.server_close()
 
 
-def test_in_place_pauses_reloads_and_resumes():
+def test_in_place_pauses_reloads_and_resumes(swap_plan):
     server = _RecordingServer()
     try:
-        plan = plan_upgrade(
-            {"model": "/models/Qwen3.8-27B-FP8-v2"},
-            {"model": "/models/Qwen3.8-27B-FP8-v3"},
-        )
         result = apply_in_place(
             server.url,
-            plan,
-            weights_path="/models/Qwen3.8-27B-FP8-v3",
+            swap_plan,
+            weights_path=swap_plan.proposed_model,
             weight_version="9",
         )
     finally:
         server.close()
 
     paths = [path for path, _ in server.calls]
-    assert paths[0] == "/pause"
-    assert "/collective_rpc" in paths
-    assert paths.index("/resume") > paths.index("/collective_rpc")
+    assert paths == ["/weight_info", "/pause", "/collective_rpc", "/update_weight_version", "/weight_info", "/resume"]
+    assert server.pause_queries == ["/pause?mode=keep&clear_cache=true"]
     rpc = dict(server.calls)["/collective_rpc"]
     assert rpc["method"] == "reload_weights"
-    assert rpc["kwargs"]["weights_path"] == "/models/Qwen3.8-27B-FP8-v3"
-    assert result.weight_checksum_match is True
-    assert result.drain_s >= 0.0
+    assert rpc["kwargs"]["weights_path"] == swap_plan.proposed_model
+    assert result.weight_version_match is True
+    assert result.drain_s >= result.reload_s
 
 
-def test_in_place_resumes_even_when_reload_fails():
+@pytest.mark.parametrize("restore", [True, False])
+def test_in_place_reloads_previous_weights_before_resuming(swap_plan, restore):
     server = _RecordingServer()
-    server.fail_rpc = True
+    server.fail_weights.add(swap_plan.proposed_model)
+    if not restore:
+        server.fail_weights.add(swap_plan.current_model)
     try:
-        plan = plan_upgrade(
-            {"model": "/models/Qwen3.8-27B-FP8-v2"},
-            {"model": "/models/Qwen3.8-27B-FP8-v3"},
-        )
-        with pytest.raises(UpgradeError):
-            apply_in_place(server.url, plan, weights_path="/models/v3")
+        with pytest.raises(WeightSwapError) as error:
+            apply_in_place(server.url, swap_plan, weights_path=swap_plan.proposed_model)
     finally:
         server.close()
 
-    assert "/resume" in [path for path, _ in server.calls]
+    assert error.value.restored is restore
+    assert [path for path, _ in server.calls] == ["/pause", "/collective_rpc", "/collective_rpc"] + (["/resume"] if restore else [])
+    assert server.calls[2][1]["kwargs"]["weights_path"] == swap_plan.current_model
+
+
+def test_in_place_rejects_unplanned_weights_path(swap_plan):
+    with pytest.raises(UpgradeError, match="differs from the planned"):
+        apply_in_place("http://127.0.0.1:1", swap_plan, weights_path=swap_plan.proposed_model + "-other")
 
 
 def test_in_place_rejects_a_plan_that_is_not_a_weight_swap():
     plan = plan_upgrade({"max_num_seqs": 8}, {"max_num_seqs": 16})
     with pytest.raises(UpgradeError, match="not an in-place"):
         apply_in_place("http://127.0.0.1:1", plan, weights_path="/models/x")
+
+
+def test_greedy_completion_requires_token_ids_for_exact_comparison():
+    from evoserve.serving.upgrade_runner import greedy_completion
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {"choices": [{"text": "ok", "token_ids": [1, 2], "finish_reason": "length"}]}
+            ).encode()
+
+    def request(url, timeout):
+        return Response()
+
+    from evoserve.serving import upgrade_runner
+
+    old_request = upgrade_runner.urllib.request.urlopen
+    upgrade_runner.urllib.request.urlopen = request
+    try:
+        assert greedy_completion("http://test", "m", "p")["token_ids"] == [1, 2]
+    finally:
+        upgrade_runner.urllib.request.urlopen = old_request
 
 
 class _EchoServer:

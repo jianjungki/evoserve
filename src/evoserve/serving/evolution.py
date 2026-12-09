@@ -30,7 +30,7 @@ from ..tkcc.cost_model import HARDWARE, ModelSpec
 from .model_spec import ModelSpecError, tkcc_starts
 from .proposals import AgentProposal
 from .verify import ServingVerifier, campaign_decision
-from .vllm import DisplayNameServer, ServingError, VLLMBackend, candidate_args, is_omni_model
+from .vllm import DisplayNameServer, ServingError, VLLMBackend, candidate_args, is_omni_model, verify_speculative_equivalence
 
 
 PARALLEL_KEYS = (
@@ -94,6 +94,7 @@ class EvolutionConfig:
     out: Path = Path("results/evolve")
     experience: Path | None = None
     model_description: str = ""
+    token_equivalence: bool = True
 
 
 def _is_mock(launcher: Sequence[str]) -> bool:
@@ -121,7 +122,7 @@ def _model_environment(spec: ModelSpec | None, config: EvolutionConfig, knobs: M
         param_bucket=f"{params:g}" if params else "unknown",
         seq_bucket=f"{config.input_len + config.output_len}",
         parallel_layout=_parallel_layout(knobs),
-        software="vllm-0.34",
+        software="vllm",
     )
 
 
@@ -452,8 +453,15 @@ def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | N
             _verifier(config, seed.knobs, signer=signer, real=real, baseline=baseline).verify(receipt.receipt)
             for receipt in receipts
         ]
+        token_check = (
+            verify_speculative_equivalence(backend, seed.knobs, enabled=config.token_equivalence)
+            if real
+            else {"required": False, "passed": True, "reason": "mock backend"}
+        )
         decision = _decision([receipt.receipt for receipt in receipts], baseline, config)
-        verified = all(verification.accepted for verification in verifications)
+        if not token_check["passed"]:
+            decision.update(promote=False, reason="speculative token equivalence did not pass")
+        verified = all(verification.accepted for verification in verifications) and token_check["passed"]
         median_tpot = _receipt_median_tpot([receipt.receipt for receipt in receipts])
         learned = False
         enough_evidence = len(receipts) >= config.min_observed_repeats
@@ -482,6 +490,7 @@ def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | N
                 "candidate": seed.to_dict(),
                 "verified": verified,
                 "verifications": [verification.to_dict() for verification in verifications],
+                "token_equivalence": token_check,
                 "receipts": [receipt.receipt for receipt in receipts],
                 "decision": decision,
                 "model_updated": learned,
@@ -514,16 +523,22 @@ def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | N
         ]
         final_decision = _decision([receipt.receipt for receipt in final_receipts], baseline, config)
         final_verified = all(verification.accepted for verification in final_verifications)
+        final_token_check = verify_speculative_equivalence(backend, winner_knobs, enabled=config.token_equivalence)
+        final_verified = final_verified and final_token_check["passed"]
+        if not final_token_check["passed"]:
+            final_decision.update(promote=False, reason="speculative token equivalence did not pass")
         promoted = bool(final_verified and final_decision["promote"] and real)
         promotion_reason = (
             "final retest reproduced the verified gain"
             if promoted
-            else "final retest did not clear the noise gate"
+            else f"final retest failed: {final_decision['reason']}" if not final_decision["promote"]
+            else "final retest failed receipt verification"
         )
         final_retest = {
             "candidate_id": selected["candidate"]["id"],
             "knobs": dict(winner_knobs),
             "verified": final_verified,
+            "token_equivalence": final_token_check,
             "verifications": [verification.to_dict() for verification in final_verifications],
             "receipts": [receipt.receipt for receipt in final_receipts],
             "decision": final_decision,
@@ -557,6 +572,7 @@ def run_evolution_campaign(config: EvolutionConfig, *, signer: ReceiptSigner | N
             "max_candidates": config.max_candidates,
             "min_relative_gain": config.min_relative_gain,
             "max_ttft_regression": config.max_ttft_regression,
+            "token_equivalence": config.token_equivalence,
             "persistent_session": True,
             "parallel_layouts": [seed.layout for seed in candidates if seed.layout],
         },
@@ -600,6 +616,7 @@ def config_from_cli(
     launcher: str = "vllm",
     out: str | Path = "results/evolve",
     experience: str | Path | None = None,
+    token_equivalence: bool = True,
 ) -> EvolutionConfig:
     from .vllm import launch_prefix
 
@@ -624,6 +641,7 @@ def config_from_cli(
         launcher=launch_prefix(launcher),
         out=Path(out),
         experience=Path(experience) if experience else None,
+        token_equivalence=token_equivalence,
     )
 
 

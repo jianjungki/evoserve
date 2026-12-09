@@ -24,6 +24,9 @@ Nothing in this path is simulated.
 | `candidates-27b-r2.json` | Round-2 `serve --candidate-json` combinations |
 | `live-upgrade-test.sh` | One real `pause → reload_weights → resume` on a 7B server |
 | `watch-upgrade-test.sh` | Publishes a new checkpoint and checks the watcher adopts it |
+| `bench_dflash_policy.sh` | Reproduces the plain, DFlash4, and adaptive-policy 2×L20 sweep |
+| `tools/plot_dflash_policy.py` | Plots the archived 27B throughput and TPOT medians |
+| `tools/validate_live_reload.py` | Single-L20 Qwen3.5-9B changed-weight, rollback, and streaming integration check |
 
 ## 1. Build and push the image
 
@@ -42,7 +45,7 @@ wsl -e bash /mnt/c/Users/Administrator/Documents/Codex/2026-12-07/bang/tkcc-infr
 Credentials are read from `~/.evoserve_deploy_env` in WSL (`SUDO_PASS`,
 `HARBOR_USER`, `HARBOR_PASS`), so no password is committed to the repo.
 The image tag is the `VERSION` default in `build_image.sh` / `push_image.sh`
-(`0.1.8`); change both defaults and the tag in `k8s.yaml` together.
+(`0.1.15`); change both defaults and the deployment manifests together.
 
 ## 2. Why this base image
 
@@ -161,3 +164,16 @@ are what `deploy/tools/plot_upgrade.py` plots.
 `VLLM_SERVER_DEV_MODE=1` is mandatory. Without it the RL and dev routers are not
 mounted, `/pause` and `/collective_rpc` return 404, and the only remaining
 option is a restart.
+
+The actual Qwen3.5-9B one-L20 test is archived in
+`../results/live-reload-9b/`; its 3.405-second safe weight swap changes the
+output, while rejection restores the original output. It is not lock-free: with
+`mode=keep&clear_cache=true`, active requests may pause and recompute. The
+test image tag for this rollout is `0.1.15`.
+
+The 2×L20 DFlash2 baseline, fixed-K=4, and dynamic `[[1,8,4],[9,16,0]]` runs
+are retained in `../results/dflash-policy-20261209/`; regenerate the plot with:
+
+```powershell
+.\.venv\Scripts\python.exe deploy\tools\plot_dflash_policy.py results\dflash-policy-20261209
+```

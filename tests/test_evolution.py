@@ -144,6 +144,55 @@ def test_proposal_accepts_structured_speculative_config():
         )
 
 
+def test_proposal_accepts_validated_dynamic_speculative_schedule():
+    proposals = parse_proposals(
+        [
+            {
+                "id": "dflash-adaptive",
+                "knobs": {
+                    "speculative_config": {
+                        "method": "dflash",
+                        "model": "/draft",
+                        "num_speculative_tokens": 4,
+                        "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 16, 0]],
+                    }
+                },
+            }
+        ]
+    )
+    assert proposals[0].knobs["speculative_config"]["num_speculative_tokens_per_batch_size"] == [
+        [1, 8, 4],
+        [9, 16, 0],
+    ]
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        [[2, 8, 4]],
+        [[1, 8, 4], [8, 12, 0]],
+        [[1, 8, -1]],
+        [[1, 8, True]],
+    ],
+)
+def test_proposal_rejects_invalid_dynamic_speculative_schedule(schedule):
+    with pytest.raises(ProposalError):
+        parse_proposals(
+            [
+                {
+                    "id": "bad-schedule",
+                    "knobs": {
+                        "speculative_config": {
+                            "method": "dflash",
+                            "num_speculative_tokens": 4,
+                            "num_speculative_tokens_per_batch_size": schedule,
+                        }
+                    },
+                }
+            ]
+        )
+
+
 def test_qwen38_spec_seeds_are_legal():
     spec = builtin_model_spec("qwen3.8-27b")
     assert spec.layers == 64 and spec.global_layers == 16

@@ -1,29 +1,4 @@
-"""Plan the smallest safe way to apply a serving change without a full restart.
-
-The engine and the forward pass are separated the same way RSInfer separates
-its microkernel from Logic Units:
-
-* **State layer** — weights, the tokenizer, CUDA graphs. Expensive to rebuild
-  and the reason a restart costs minutes. It survives every upgrade here.
-* **Logic layer** — scheduler knobs, speculative config, request handling.
-  Cheap to rebind; a vLLM process can repoint some of this in place.
-
-Given a change set, `plan_upgrade` picks the cheapest rung that is still sound.
-The rungs mirror RSInfer's Action Ladder, collapsed to what a stock ``vllm
-serve`` process can actually do:
-
-| rung | change | traffic | mechanism |
-| :--- | :--- | :--- | :--- |
-| 0 | nothing changed | none | no-op |
-| 1 | runtime knob (batch size, seqs) | none | no drain, next step reads it |
-| 2 | weights only, same geometry | drain short window | pause(keep) + reload + resume |
-| 3 | geometry / new model | overlap | blue/green: warm new replica, cut over |
-| 4 | unsupported (quant change, TP resize) | full | reject, a restart is required |
-
-Anything that changes the model's parallel layout or quantization cannot be
-absorbed by an existing process. Pretending otherwise is how a "hot reload"
-silently serves corrupted output, so those land on rung 4 and are refused.
-"""
+"""Map a serving change to an in-process reload or a new replica."""
 
 from __future__ import annotations
 
@@ -72,56 +47,47 @@ GEOMETRY_KNOBS = frozenset(
 
 _VERSION_SUFFIX = re.compile(r"[-_.]v?\d+$", re.IGNORECASE)
 
-# Fields that decide whether two checkpoints can share one loaded module tree
-# and one set of captured CUDA graphs. Path names are not evidence; these are.
-_GEOMETRY_FIELDS = (
-    "architectures",
-    "model_type",
-    "hidden_size",
-    "intermediate_size",
-    "num_hidden_layers",
-    "num_attention_heads",
-    "num_key_value_heads",
-    "head_dim",
-    "vocab_size",
-    "torch_dtype",
-    "tie_word_embeddings",
-)
-
 
 def _config_fingerprint(model: str | Path) -> str | None:
-    """Hash the geometry of a local checkpoint, or return None."""
+    """Fingerprint model geometry and any tokenizer metadata shipped with it."""
 
     path = Path(str(model)) / "config.json"
     if not path.is_file():
         return None
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
-    picked: dict[str, Any] = {key: config.get(key) for key in _GEOMETRY_FIELDS}
-    quant = config.get("quantization_config") or {}
-    picked["quant"] = quant.get("quant_method") or config.get("quantization")
-    text = json.dumps(picked, sort_keys=True, default=str)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    if not isinstance(config, dict) or not config.get("model_type"):
+        return None
+    config.pop("_name_or_path", None)
+    config.pop("transformers_version", None)
+    checksum = hashlib.sha256(json.dumps(config, sort_keys=True).encode("utf-8"))
+    for name in (
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "added_tokens.json",
+        "vocab.json",
+        "merges.txt",
+    ):
+        path = Path(str(model)) / name
+        if not path.is_file():
+            continue
+        checksum.update(name.encode("utf-8"))
+        with path.open("rb") as tokenizer_file:
+            for chunk in iter(lambda: tokenizer_file.read(1024 * 1024), b""):
+                checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def model_family(model: str | Path) -> str:
-    """A coarse identity for a checkpoint path or repo id.
-
-    For a local directory the answer comes from ``config.json``: two copies of
-    the same architecture with the same layer count and quantisation are one
-    family even when the folders are named differently. That is the property
-    that decides whether an in-place ``reload_weights`` is safe.
-
-    A repo id has no config on disk, so it falls back to the name with a
-    trailing version tag removed: ``...-fp8-v2`` and ``...-fp8-v3`` match.
-    """
+    """Display a checkpoint identity, using its name when no config is available."""
 
     fingerprint = _config_fingerprint(model)
     if fingerprint is not None:
         return f"config:{fingerprint}"
-    name = Path(str(model)).name if str(model).startswith("/") else str(model).rsplit("/", 1)[-1]
+    name = Path(model).name
     return _VERSION_SUFFIX.sub("", name).lower()
 
 
@@ -139,6 +105,8 @@ class UpgradePlan:
     changed: Mapping[str, tuple[Any, Any]]
     reload: tuple[str, ...] = ()
     recapture_graphs: bool = False
+    current_model: str = ""
+    proposed_model: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -181,19 +149,40 @@ def plan_upgrade(
 
     knobs_before = dict(current_knobs or {})
     knobs_after = dict(proposed_knobs or {})
+    configured_old = knobs_before.pop("model", "")
+    configured_new = knobs_after.pop("model", "")
+    old_model = str(current_model or configured_old)
+    new_model = str(proposed_model or configured_new or old_model)
     changed = _diff(knobs_before, knobs_after)
+    if old_model != new_model:
+        launch_changed = bool(changed)
+        changed["model"] = (old_model, new_model)
+        fingerprint = _config_fingerprint(old_model) if old_model else None
+        if not launch_changed and new_model and fingerprint and fingerprint == _config_fingerprint(new_model):
+            return UpgradePlan(
+                Rung.WEIGHT_SWAP,
+                "matching checkpoint config and launch settings: reload weights in place",
+                changed,
+                reload=("weights",),
+                current_model=old_model,
+                proposed_model=new_model,
+            )
+        return UpgradePlan(
+            Rung.BLUE_GREEN,
+            "checkpoint changed with launch settings or without matching local configs",
+            changed,
+            reload=("model",),
+            recapture_graphs=True,
+        )
 
-    old_model = current_model or str(knobs_before.get("model", ""))
-    new_model = proposed_model or str(knobs_after.get("model", old_model))
-
-    if not changed and old_model == new_model:
+    if not changed:
         return UpgradePlan(Rung.NOOP, "nothing changed", changed)
 
-    # A quantisation change rewrites every parameter's storage layout, so the
-    # live module tree and its CUDA graphs cannot be reused at all.
+    # A quantisation change rewrites parameter storage, so it needs a new
+    # process; blue/green is safe when the cluster has room for both replicas.
     if "quantization" in changed or "dtype" in changed:
         return UpgradePlan(
-            Rung.RESTART_ONLY,
+            Rung.BLUE_GREEN,
             "quantisation changes the parameter storage layout; the loaded module tree is invalid",
             changed,
             reload=("model",),
@@ -202,29 +191,17 @@ def plan_upgrade(
 
     geometry = sorted(set(changed) & GEOMETRY_KNOBS)
     if geometry:
+        if "kv_cache_dtype" in geometry and set(geometry) == {"kv_cache_dtype"}:
+            return UpgradePlan(
+                Rung.BLUE_GREEN,
+                "KV cache dtype can change decode behavior; roll a replica with the new cache",
+                changed,
+                reload=("kv_cache",),
+                recapture_graphs=True,
+            )
         return UpgradePlan(
             Rung.BLUE_GREEN,
             "parallel layout or cache shape changed; the live graphs are not valid",
-            changed,
-            reload=("model",),
-            recapture_graphs=True,
-        )
-
-    # Same architecture, different checkpoint: reload_weights keeps the
-    # tokenizer, the CUDA graphs and the HTTP server alive.
-    if old_model and new_model and model_family(old_model) == model_family(new_model):
-        return UpgradePlan(
-            Rung.WEIGHT_SWAP,
-            "same architecture, new weights: drain, reload in place, resume",
-            changed,
-            reload=("weights",),
-        )
-
-    if old_model and new_model:
-        return UpgradePlan(
-            Rung.BLUE_GREEN,
-            f"checkpoint family {model_family(old_model)!r} -> {model_family(new_model)!r} "
-            "changes weight shapes; serve it as a new replica",
             changed,
             reload=("model",),
             recapture_graphs=True,
@@ -252,12 +229,17 @@ def plan_upgrade(
         reload=("scheduler",),
     )
 
-
 def plan_from_files(current: str | Path, proposed: str | Path, *, remote: bool = True) -> UpgradePlan:
     """Plan from two JSON knob files, e.g. two campaign winners."""
 
-    def read(path: str | Path) -> dict[str, Any]:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        return dict(payload.get("knobs", payload))
-
-    return plan_upgrade(read(current), read(proposed), remote=remote)
+    before = json.loads(Path(current).read_text(encoding="utf-8"))
+    after = json.loads(Path(proposed).read_text(encoding="utf-8"))
+    knobs_before = dict(before.get("knobs", before))
+    knobs_after = dict(after.get("knobs", after))
+    return plan_upgrade(
+        knobs_before,
+        knobs_after,
+        current_model=str(before.get("model") or knobs_before.get("model") or "") or None,
+        proposed_model=str(after.get("model") or knobs_after.get("model") or "") or None,
+        remote=remote,
+    )

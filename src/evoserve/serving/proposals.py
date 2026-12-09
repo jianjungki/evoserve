@@ -41,6 +41,7 @@ class AgentProposal:
 # with ``json.loads``; restricting them to an explicit allowlist keeps the
 # boundary from accepting arbitrary nested structures.
 STRUCTURED_KNOBS = frozenset({"speculative_config", "compilation_config"})
+SPECULATIVE_SCHEDULE = "num_speculative_tokens_per_batch_size"
 
 
 def _scalar(value: Any, *, field: str) -> bool | int | float | str:
@@ -56,8 +57,34 @@ def _structured(value: Any, *, field: str) -> Mapping[str, Any]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             raise ProposalError(f"{field} has a non-string key")
+        if field == "knobs.speculative_config" and key == SPECULATIVE_SCHEDULE:
+            cleaned[key] = _speculative_schedule(item, field=f"{field}.{key}")
+            continue
         cleaned[key] = _scalar(item, field=f"{field}.{key}")
     return cleaned
+
+
+def _speculative_schedule(value: Any, *, field: str) -> list[list[int]]:
+    if not isinstance(value, list) or not value:
+        raise ProposalError(f"{field} must be a non-empty list of [start, end, tokens]")
+    schedule: list[tuple[int, int, int]] = []
+    for index, entry in enumerate(value):
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 3
+            or any(not isinstance(item, int) or isinstance(item, bool) for item in entry)
+        ):
+            raise ProposalError(f"{field}[{index}] must contain three integers")
+        start, end, tokens = entry
+        if start <= 0 or end < start or tokens < 0:
+            raise ProposalError(f"{field}[{index}] has an invalid range or token count")
+        schedule.append((start, end, tokens))
+    schedule.sort()
+    if schedule[0][0] != 1 or any(
+        current[0] <= previous[1] for previous, current in zip(schedule, schedule[1:])
+    ):
+        raise ProposalError(f"{field} must start at batch size 1 and have non-overlapping ranges")
+    return [list(entry) for entry in schedule]
 
 
 def parse_proposal(payload: Mapping[str, Any], *, index: int = 0) -> AgentProposal:

@@ -7,7 +7,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: c
-      image: test-harbor.vzoom.com/library/evoserve:0.1.11
+      image: test-harbor.vzoom.com/library/evoserve:0.1.15
       command: ["sleep", "infinity"]
       env:
         - name: HF_HUB_OFFLINE

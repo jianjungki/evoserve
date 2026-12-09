@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--output-len", type=int, default=128)
     serve.add_argument("--repeats", type=int, default=2)
     serve.add_argument("--max-failure-rate", type=float, default=0.0)
+    serve.add_argument("--skip-token-equivalence", dest="token_equivalence", action="store_false", default=True, help="skip exact greedy token-ID parity checks for speculative candidates")
     serve.add_argument("--launcher", default="vllm", help="vllm executable, 'omni', or 'mock'")
     serve.add_argument("--out", default="results/serving")
     serve.add_argument("--key", default=".evoserve-harness-key", help="persistent HMAC key shared by baseline and candidates")
@@ -87,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     evolve.add_argument("--min-relative-gain", type=float, default=0.02)
     evolve.add_argument("--max-ttft-regression", type=float, default=0.20)
     evolve.add_argument("--max-candidates", type=int, default=8)
+    evolve.add_argument("--skip-token-equivalence", dest="token_equivalence", action="store_false", default=True, help="skip exact greedy token-ID parity checks for speculative candidates and final retest")
     evolve.add_argument(
         "--explores",
         type=int,
@@ -107,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     upgrade.add_argument("--current-model", help="checkpoint currently loaded")
     upgrade.add_argument("--proposed-model", help="checkpoint to load")
     upgrade.add_argument("--server", help="base URL of the live vllm serve endpoint")
+    upgrade.add_argument("--served-model-name", help="model alias for pre/post reload generation probes")
     upgrade.add_argument("--weights-path", help="checkpoint directory for an in-place reload")
     upgrade.add_argument("--weight-version", help="version tag to confirm after the reload")
     upgrade.add_argument(
@@ -133,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     watch.add_argument("--poll", type=float, default=30.0)
     watch.add_argument("--settle-polls", type=int, default=1)
     watch.add_argument("--timeout", type=float, default=1800.0)
+    watch.add_argument("--validation-prompts", type=Path, help="JSON list of fixed greedy-decoding prompts")
+    watch.add_argument("--validation-tokens", type=int, default=32)
     watch.add_argument("--max-polls", type=int)
     watch.add_argument("--out", help="write the adoption log here")
     args = parser.parse_args(argv)
@@ -166,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             max_failure_rate=args.max_failure_rate,
             launcher=launcher,
             out=Path(args.out),
+            token_equivalence=args.token_equivalence,
         )
         payload = run_campaign(config, signer=load_signer(args.key))
         print(
@@ -241,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
                 launcher=args.launcher,
                 out=args.out,
                 experience=args.experience,
+                token_equivalence=args.token_equivalence,
             )
             payload = run_evolution_campaign(config, signer=load_signer(args.key))
         except (ProposalError, ModelSpecError, EvolutionCampaignError) as exc:
@@ -260,14 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.command == "upgrade":
-        from .serving.upgrade import plan_upgrade
-        from .serving.upgrade_runner import (
-            BlueGreenProxy,
-            UpgradeError,
-            apply_blue_green,
-            apply_in_place,
-            warmup_completion,
-        )
+        from .serving.upgrade import Rung, plan_upgrade
+        from .serving.upgrade_runner import UpgradeError, apply_in_place, greedy_completion
 
         current = _read_knobs(args.current_knobs)
         proposed = _read_knobs(args.proposed_knobs)
@@ -281,51 +282,53 @@ def main(argv: list[str] | None = None) -> int:
         payload: dict = {"plan": plan.to_dict(), "applied": False}
         if args.apply:
             try:
-                if plan.rung.name == "WEIGHT_SWAP":
+                if plan.rung is Rung.WEIGHT_SWAP:
                     if not args.server:
                         parser.error("--server is required to apply a weight swap")
+                    model = args.served_model_name or current.get("served_model_name") or plan.current_model
+
+                    def probe() -> dict:
+                        return greedy_completion(args.server, model, "The capital of France is", timeout=args.timeout)
+
+                    reference = probe()
+
+                    def verify_rollback() -> None:
+                        if reference != probe():
+                            raise UpgradeError("restored output differs from the pre-reload probe")
+
                     result = apply_in_place(
                         args.server,
                         plan,
-                        weights_path=args.weights_path or args.proposed_model or "",
+                        weights_path=args.weights_path or plan.proposed_model,
                         weight_version=args.weight_version,
                         timeout=args.timeout,
+                        validate=probe,
+                        verify_rollback=verify_rollback,
                     )
                     payload |= {"applied": True, "result": result.to_dict()}
-                elif plan.rung.name == "BLUE_GREEN":
-                    if not args.server or not args.proposed_model:
-                        parser.error("--server and --proposed-model are required for blue/green")
-                    backend = _upgrade_backend(args.proposed_model, proposed)
-                    proxy = BlueGreenProxy(upstream=args.server).start()
-                    replica = backend.start_replica(proposed)
-                    served = str(proposed.get("served_model_name") or args.proposed_model)
-                    try:
-                        result = apply_blue_green(
-                            plan,
-                            proxy=proxy,
-                            start_replica=lambda: replica.base_url,
-                            stop_replica=replica.stop,
-                            warmup=lambda url: warmup_completion(url, served),
-                            health_timeout=args.timeout,
-                        )
-                    finally:
-                        replica.stop()
-                        proxy.stop()
-                    payload |= {"applied": True, "result": result.to_dict()}
+                elif plan.rung is Rung.BLUE_GREEN:
+                    raise UpgradeError("switch requires a persistent router or Kubernetes rollout")
+                elif plan.rung is Rung.NOOP:
+                    payload["reason"] = plan.reason
                 else:
-                    payload |= {"applied": False, "reason": "plan needs no live action"}
+                    raise UpgradeError("this action requires an engine integration")
             except UpgradeError as exc:
-                parser.error(str(exc))
-                return 2
+                payload["error"] = str(exc)
         text = json.dumps(payload, indent=2, sort_keys=True)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(text + "\n", encoding="utf-8")
         print(text)
-        return 0
+        return 2 if "error" in payload else 0
     if args.command == "watch":
-        from .serving.watch import CheckpointWatcher
+        from .serving.upgrade_runner import UpgradeError
+        from .serving.watch import CheckpointWatcher, WatchError
 
+        prompts = None
+        if args.validation_prompts:
+            prompts = json.loads(args.validation_prompts.read_text(encoding="utf-8"))
+            if not isinstance(prompts, list) or not prompts or not all(isinstance(item, str) and item for item in prompts):
+                parser.error("--validation-prompts must contain a nonempty JSON list of nonempty strings")
         watcher = CheckpointWatcher(
             args.checkpoints,
             current_model=args.current_model,
@@ -334,17 +337,25 @@ def main(argv: list[str] | None = None) -> int:
             poll_s=args.poll,
             settle_polls=args.settle_polls,
             timeout=args.timeout,
+            validation_prompts=tuple(prompts) if prompts is not None else None,
+            validation_tokens=args.validation_tokens,
         )
+        error = None
         try:
             watcher.run(max_polls=args.max_polls)
         except KeyboardInterrupt:
             pass
-        text = json.dumps(watcher.to_dict(), indent=2)
+        except (WatchError, UpgradeError, OSError) as exc:
+            error = str(exc)
+        result = watcher.to_dict()
+        if error is not None:
+            result["error"] = error
+        text = json.dumps(result, indent=2)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
             Path(args.out).write_text(text + "\n", encoding="utf-8")
         print(text)
-        return 0
+        return 2 if error is not None else 0
     return 1
 
 
@@ -353,12 +364,6 @@ def _read_knobs(path: Path | None) -> dict:
         return {}
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     return dict(payload.get("knobs", payload))
-
-
-def _upgrade_backend(model: str, knobs: dict):
-    from .serving.vllm import VLLMBackend
-
-    return VLLMBackend(model=model, dev_mode=bool(knobs.get("dev_mode")), host="127.0.0.1")
 
 
 def _parse_candidates(values: list[str], path: Path | None) -> list[dict]:

@@ -65,6 +65,7 @@ echo "== upgrade =="
   --current-model "$SRC" \
   --proposed-model "$DST" \
   --server "http://127.0.0.1:$PORT" \
+  --served-model-name qwen25-7b \
   --weights-path "$DST" \
   --weight-version 2 \
   --apply --timeout 900 \

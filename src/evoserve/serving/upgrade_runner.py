@@ -1,34 +1,16 @@
-"""Execute an `UpgradePlan` against live OpenAI-compatible endpoints.
-
-Two execution strategies, both keeping the model process alive:
-
-``apply_in_place``
-    For a weight swap on the same architecture: ``POST /pause?mode=keep``
-    freezes the queue without aborting in-flight requests, ``POST
-    /collective_rpc`` calls ``reload_weights(weights_path=...)`` on every
-    worker, then ``POST /resume``. Only the reload touches the GPU; the
-    tokenizer, CUDA graphs, and the HTTP server stay up.
-
-``apply_blue_green``
-    For anything the running process cannot absorb (parallel layout, model
-    family): start a second endpoint from the proposed knobs, wait for it to
-    become healthy, warm it with one request, then flip a tiny proxy at the
-    front and drain the old one. Traffic overlaps instead of stopping.
-
-Both paths record the wall-clock cost of the switch and whether the service
-ever returned a 5xx. A plan that cannot finish is reported, never silently
-treated as applied.
-"""
+"""Apply live weight swaps and coordinate replica handoff."""
 
 from __future__ import annotations
 
 import dataclasses
+import http.client
 import json
 import threading
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .upgrade import Rung, UpgradePlan
@@ -36,6 +18,12 @@ from .upgrade import Rung, UpgradePlan
 
 class UpgradeError(RuntimeError):
     """A live upgrade could not be applied."""
+
+
+class WeightSwapError(UpgradeError):
+    def __init__(self, reason: str, *, restored: bool):
+        super().__init__(reason)
+        self.restored = restored
 
 
 def _request(
@@ -60,7 +48,7 @@ def _request(
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")[:800]
         raise UpgradeError(f"{method} {path} -> {error.code}: {detail}") from error
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         raise UpgradeError(f"{method} {path} failed: {error}") from error
 
 
@@ -70,13 +58,8 @@ class InPlaceResult:
     pause_s: float
     reload_s: float
     resume_s: float
-    weight_checksum_match: bool | None = None
-
-    @property
-    def drain_s(self) -> float:
-        """How long new requests waited: pause through resume."""
-
-        return self.pause_s + self.reload_s
+    drain_s: float
+    weight_version_match: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,8 +69,24 @@ class InPlaceResult:
             "reload_s": round(self.reload_s, 3),
             "resume_s": round(self.resume_s, 3),
             "drain_s": round(self.drain_s, 3),
-            "weight_checksum_match": self.weight_checksum_match,
+            "weight_version_match": self.weight_version_match,
         }
+
+
+def read_weight_version(base_url: str, *, timeout: float) -> str | None:
+    info = _request(base_url, "/weight_info", method="GET", timeout=timeout)
+    if not isinstance(info, dict) or "weight_version" not in info:
+        raise UpgradeError("invalid response from /weight_info")
+    version = info["weight_version"]
+    if version is not None and not isinstance(version, str):
+        raise UpgradeError("invalid weight version in /weight_info")
+    return version
+
+
+def set_weight_version(base_url: str, version: str, *, timeout: float) -> None:
+    _request(base_url, "/update_weight_version", payload={"new_version": version}, timeout=timeout)
+    if read_weight_version(base_url, timeout=timeout) != version:
+        raise UpgradeError(f"active weight version does not match {version!r}")
 
 
 def apply_in_place(
@@ -98,44 +97,86 @@ def apply_in_place(
     weight_version: str | None = None,
     pause_mode: str = "keep",
     timeout: float = 600.0,
+    validate: Callable[[], None] | None = None,
+    verify_rollback: Callable[[], None] | None = None,
 ) -> InPlaceResult:
-    """Reload weights on a live vLLM server without restarting it.
-
-    Requires the server to run with ``VLLM_SERVER_DEV_MODE=1`` so the RL and
-    dev RPC routers are mounted. ``pause_mode="keep"`` holds the queue instead
-    of aborting it, which is what makes the window a delay rather than a drop.
-    """
+    """Reload while paused. Resume after a successful swap or restoration."""
 
     if plan.rung is not Rung.WEIGHT_SWAP:
         raise UpgradeError(f"plan rung {plan.rung.name} is not an in-place weight swap")
-    if not weights_path:
-        raise UpgradeError("weights_path is required for an in-place reload")
+    if not weights_path or not plan.current_model or not plan.proposed_model:
+        raise UpgradeError("the verified candidate and current checkpoint paths are required")
+    if Path(weights_path).resolve() != Path(plan.proposed_model).resolve():
+        raise UpgradeError("weights_path differs from the planned checkpoint")
 
-    timing: dict[str, float] = {}
+    def pause() -> None:
+        _request(base_url, f"/pause?mode={pause_mode}&clear_cache=true", timeout=timeout)
 
-    started = time.monotonic()
-    _request(base_url, f"/pause?mode={pause_mode}&clear_cache=false", timeout=timeout)
-    timing["pause"] = time.monotonic() - started
+    def reload(path: str) -> None:
+        _request(base_url, "/collective_rpc", payload={
+            "method": "reload_weights", "kwargs": {"weights_path": path},
+        }, timeout=timeout)
+
+    def resume() -> None:
+        _request(base_url, "/resume", timeout=timeout)
+
+    def set_version(version: str) -> None:
+        set_weight_version(base_url, version, timeout=timeout)
+
+    previous_version = None
+    if weight_version is not None:
+        previous_version = read_weight_version(base_url, timeout=timeout) or Path(plan.current_model).name
 
     started = time.monotonic()
     try:
-        payload: dict[str, Any] = {"method": "reload_weights", "kwargs": {"weights_path": str(weights_path)}}
-        _request(base_url, "/collective_rpc", payload=payload, timeout=timeout)
-    finally:
-        # Even a failed reload must not leave the queue frozen.
-        timing["reload"] = time.monotonic() - started
-        started = time.monotonic()
+        pause()
+    except UpgradeError as error:
+        raise WeightSwapError(f"pause failed, engine state is uncertain: {error}", restored=False) from error
+    pause_end = time.monotonic()
+    paused = True
+    try:
+        reload(str(weights_path))
+        reload_end = time.monotonic()
+        if weight_version is not None:
+            set_version(weight_version)
+        resume_start = time.monotonic()
+        paused = False
+        resume()
+        resume_end = time.monotonic()
+        if validate is not None:
+            validate()
+    except UpgradeError as error:
         try:
-            _request(base_url, "/resume", timeout=timeout)
-        finally:
-            timing["resume"] = time.monotonic() - started
-
-    match: bool | None = None
-    if weight_version is not None:
-        _request(base_url, "/update_weight_version", payload={"new_version": weight_version})
-        match = _request(base_url, "/weight_info", method="GET").get("weight_version") == weight_version
-    return InPlaceResult(plan=plan, pause_s=timing["pause"], reload_s=timing["reload"],
-                         resume_s=timing["resume"], weight_checksum_match=match)
+            if not paused:
+                pause()
+            reload(plan.current_model)
+            if previous_version is not None:
+                set_version(previous_version)
+            resume_start = time.monotonic()
+            resume()
+            resume_end = time.monotonic()
+            if verify_rollback is not None:
+                try:
+                    verify_rollback()
+                except UpgradeError:
+                    try:
+                        pause()
+                    except UpgradeError as pause_error:
+                        raise UpgradeError(
+                            f"queue could not be held after failed rollback verification: {pause_error}"
+                        ) from pause_error
+                    raise
+        except UpgradeError as rollback_error:
+            raise WeightSwapError(f"{error}; rollback failed: {rollback_error}", restored=False) from error
+        raise WeightSwapError(f"{error}; rollback verified", restored=True) from error
+    return InPlaceResult(
+        plan=plan,
+        pause_s=pause_end - started,
+        reload_s=reload_end - pause_end,
+        resume_s=resume_end - resume_start,
+        drain_s=resume_end - started,
+        weight_version_match=True if weight_version is not None else None,
+    )
 
 
 @dataclasses.dataclass
@@ -262,17 +303,53 @@ def wait_healthy(base_url: str, *, timeout: float = 600.0, interval: float = 0.5
 def warmup_completion(base_url: str, model: str, *, timeout: float = 300.0) -> Any:
     """One real generation, so lazy compile and allocator growth happen early."""
 
-    return _request(
+    return greedy_completion(base_url, model, "Hello", max_tokens=8, timeout=timeout)
+
+
+def greedy_completion(
+    base_url: str,
+    model: str,
+    prompt: str,
+    *,
+    max_tokens: int = 32,
+    timeout: float = 300.0,
+) -> dict[str, Any]:
+    """Generate a deterministic completion and return its output for auditing."""
+
+    result = _request(
         base_url,
         "/v1/completions",
         payload={
             "model": model,
-            "prompt": "Hello",
-            "max_tokens": 8,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
             "temperature": 0,
+            "seed": 0,
+            "top_p": 1,
+            "stream": False,
+            "return_token_ids": True,
         },
         timeout=timeout,
     )
+    choices = result.get("choices") if isinstance(result, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise UpgradeError("completion response has no choice")
+    choice = choices[0]
+    token_ids = choice.get("token_ids")
+    if (
+        not isinstance(token_ids, list)
+        or not token_ids
+        or len(token_ids) > max_tokens
+        or any(type(token) is not int or token < 0 for token in token_ids)
+    ):
+        raise UpgradeError("completion response has invalid generated token IDs")
+    if not isinstance(choice.get("text"), str) or choice.get("finish_reason") not in ("stop", "length"):
+        raise UpgradeError("completion response did not finish generation normally")
+    return {
+        "text": choice["text"],
+        "token_ids": token_ids,
+        "finish_reason": choice["finish_reason"],
+    }
 
 
 def apply_blue_green(

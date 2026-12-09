@@ -10,7 +10,13 @@ from typing import Any, Mapping, Sequence
 from ..contracts import ReceiptSigner
 from .evolution import merge_knobs
 from .verify import ServingVerifier, campaign_decision
-from .vllm import DisplayNameServer, ServingError, ServingReceipt, VLLMBackend
+from .vllm import (
+    DisplayNameServer,
+    ServingError,
+    ServingReceipt,
+    VLLMBackend,
+    verify_speculative_equivalence,
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -26,6 +32,7 @@ class CampaignConfig:
     max_ttft_regression: float = 0.20
     launcher: Sequence[str] = ("vllm",)
     out: Path = Path("results/serving")
+    token_equivalence: bool = True
 
 
 def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None) -> dict[str, Any]:
@@ -71,14 +78,18 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
         receipts: list[ServingReceipt] = []
         verifications = []
         try:
-            for _ in range(config.repeats):
-                receipt = backend.run(
-                    knobs,
-                    num_prompts=config.num_prompts,
-                    input_len=config.input_len,
-                    output_len=config.output_len,
-                )
-                receipts.append(receipt)
+            receipts = backend.run_repeated(
+                knobs,
+                repeats=config.repeats,
+                num_prompts=config.num_prompts,
+                input_len=config.input_len,
+                output_len=config.output_len,
+            )
+            token_check = (
+                {"required": False, "passed": True, "reason": "mock backend"}
+                if is_mock
+                else verify_speculative_equivalence(backend, knobs, enabled=config.token_equivalence)
+            )
         except ServingError as exc:
             # A launch that cannot come up (OOM, unsupported flag) is a measured
             # outcome. Reporting it must not discard the other arms' receipts.
@@ -89,6 +100,7 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
                     "verifications": [],
                     "receipts": [],
                     "decision": {"promote": False, "reason": f"launch failed: {exc}"},
+                    "token_equivalence": {"required": False, "passed": False},
                     "error": str(exc),
                 }
             )
@@ -111,11 +123,14 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
             baseline=baseline_receipt,
             max_ttft_regression=config.max_ttft_regression,
         )
+        if not token_check["passed"]:
+            decision.update(promote=False, reason="speculative token equivalence did not pass")
         results.append(
             {
                 "knobs": dict(knobs),
-                "verified": all(v["accepted"] for v in verifications),
+                "verified": all(v["accepted"] for v in verifications) and token_check["passed"],
                 "verifications": verifications,
+                "token_equivalence": token_check,
                 "receipts": [r.receipt for r in receipts],
                 "decision": decision,
             }
@@ -133,6 +148,7 @@ def run_campaign(config: CampaignConfig, *, signer: ReceiptSigner | None = None)
             "input_len": config.input_len,
             "output_len": config.output_len,
             "repeats": config.repeats,
+            "token_equivalence": config.token_equivalence,
         },
         "candidates": results,
         "winner": winner,

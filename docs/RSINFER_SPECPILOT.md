@@ -56,11 +56,24 @@ speculative decoding. Three mechanisms matter here:
 3. **Structured memory.** Validated mechanisms survive across rounds and
    deployments, so later work starts from a known-good base.
 
-Item 2 is the one EvoServe should adopt next. Our own DFlash2 sweep found a
-non-monotonic result — `num_speculative_tokens=4` gains 12% median at 8
-sequences and loses 26% at 16 — which is precisely the kind of configuration a
-cost model should predict and a token-forcing gate should verify before it is
-promoted. Item 3 is already the shape of `ExperienceBank`.
+EvoServe uses item 2 as a promotion gate for speculative candidates. It starts
+the same launch with and without speculation, compares exact greedy token IDs
+for fixed prompts at client concurrency 1/4/8/9/16 plus configured schedule
+boundaries, and repeats the comparison for the independent final retest. The
+diagnostic `--skip-token-equivalence` option keeps speculative candidates
+ineligible for promotion. Client concurrency remains only a proxy for vLLM's
+internal scheduler batch size; the receipt does not prove which internal
+schedule branch each batch took. Item 3 maps to `ExperienceBank` plus signed
+per-run receipts.
+
+An explicit 36-run Qwen3.8-27B-FP8 / 2×L20 sweep pinned 512 input tokens, 256
+output tokens, and client concurrency 1/4/8/16. Fixed K=4 raised the c=8
+median from 201 to 341 tok/s and c=16 from 308 to 414 tok/s. Adaptive K4 at
+1–8 / K0 at 9–16 delivered 331 tok/s at c=16 and lost against fixed K=4. This
+schedule remains a hypothesis: client concurrency and observed inflight
+requests are not vLLM's internal scheduler batch size. All receipts, CVs and
+the plot are retained in
+[`../results/dflash-policy-20261209`](../results/dflash-policy-20261209/README.md).
 
 SpecPilot's two-level verification (TLV) lets its acceptance threshold exceed
 the 16-token draft block (4.65 → 13.08 tokens accepted, 2.24× over stock). That
@@ -79,9 +92,10 @@ result is specific to its SGLang runtime and is **not** reproduced here.
 
 ## What neither project gives you
 
-- A guarantee that a same-geometry reload is numerically identical. That needs
-  SpecPilot-style token forcing against the pre-reload server; it is listed as
-  future work in [LIVE_UPGRADE.md](LIVE_UPGRADE.md).
+- A guarantee that a new model checkpoint is as good as the old one. The live
+  watcher checks that new weights serve and rolls back if they cannot; model
+  quality needs a separate fixed acceptance set or evaluator. Exact token
+  parity applies to speculative execution of the same target model.
 - Multi-node weight reload. RSInfer's State Units handle this; a stock vLLM
   process requires every rank to see the same checkpoint path.
 - Any claim about quantization changes. Both systems treat those as a rebuild.

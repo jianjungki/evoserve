@@ -13,6 +13,7 @@ from evoserve.serving.vllm import (
     is_omni_model,
     launch_prefix,
     load_signer,
+    verify_speculative_equivalence,
 )
 from evoserve.serving.verify import ServingVerifier, campaign_decision
 
@@ -60,6 +61,79 @@ def test_dflash_speculative_config_keeps_draft_path():
         "model": "/draft",
         "num_speculative_tokens": 7,
     }
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_speculative_token_equivalence_checks_single_and_batched_decode(monkeypatch, matches):
+    import evoserve.serving.vllm as vllm_module
+
+    class Replica:
+        base_url = "http://test"
+
+        def stop(self):
+            pass
+
+    class Backend:
+        model = "target"
+
+        def __init__(self):
+            self.configs = []
+
+        def start_replica(self, knobs):
+            self.configs.append(knobs)
+            return Replica()
+
+    def fake_tokens(base_url, model, prompt, **kwargs):
+        is_speculative = "speculative_config" in backend.configs[-1]
+        return [1, 2] if matches or not is_speculative else [1, 3]
+
+    backend = Backend()
+    original = vllm_module._greedy_token_ids
+    monkeypatch.setattr(vllm_module, "_greedy_token_ids", fake_tokens)
+    result = verify_speculative_equivalence(
+        backend,
+        {
+            "max_num_seqs": 24,
+            "speculative_config": {
+                "method": "dflash", "model": "/draft", "num_speculative_tokens": 4,
+                "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 24, 0]],
+            },
+        },
+    )
+    assert result["passed"] is matches
+    assert result["concurrency_levels"] == [1, 4, 8, 9, 16, 24]
+    assert len(result["samples"]) == 62
+    assert len(backend.configs) == 2
+    assert backend.configs[0] == {"max_num_seqs": 24}
+    monkeypatch.setattr(vllm_module, "_greedy_token_ids", original)
+
+
+def test_non_speculative_candidate_skips_token_equivalence():
+    result = verify_speculative_equivalence(object(), {"max_num_seqs": 8})
+    assert result == {"required": False, "passed": True, "reason": "candidate is not speculative"}
+
+
+def test_skipped_speculative_validation_is_ineligible_for_promotion():
+    result = verify_speculative_equivalence(object(), {"speculative_config": {"method": "mtp"}}, enabled=False)
+    assert result["required"] is True and result["passed"] is False
+    assert "diagnostics" in result["reason"]
+
+
+def test_speculative_schedule_must_fit_max_num_seqs():
+    result = verify_speculative_equivalence(
+        object(),
+        {
+            "max_num_seqs": 8,
+            "speculative_config": {
+                "method": "dflash",
+                "model": "/draft",
+                "num_speculative_tokens": 4,
+                "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 16, 0]],
+            },
+        },
+    )
+    assert result["passed"] is False
+    assert "exceeds max_num_seqs" in result["error"]
 
 
 def test_multiround_report_aggregates_rounds():
@@ -348,7 +422,7 @@ def test_campaign_records_launch_failure_without_losing_other_arms(tmp_path, mon
     )
     from evoserve.serving import campaign as campaign_module
 
-    original = campaign_module.VLLMBackend.run
+    original = campaign_module.VLLMBackend.run_repeated
 
     def flaky(backend, knobs, **kwargs):
         if knobs.get("max_num_seqs") == 2:
@@ -357,7 +431,7 @@ def test_campaign_records_launch_failure_without_losing_other_arms(tmp_path, mon
             raise ServingError("simulated OOM")
         return original(backend, knobs, **kwargs)
 
-    monkeypatch.setattr(campaign_module.VLLMBackend, "run", flaky)
+    monkeypatch.setattr(campaign_module.VLLMBackend, "run_repeated", flaky)
     payload = run_campaign(config, signer=signer)
     assert len(payload["candidates"]) == 2
     assert "simulated OOM" in payload["candidates"][0]["decision"]["reason"]

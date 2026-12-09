@@ -70,19 +70,30 @@ is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ### Live upgrade without a restart
 
-`evoserve upgrade` splits a change set into five rungs and executes the cheapest
-sound one: a scheduler rebind, an in-place `reload_weights` behind
-`pause(mode=keep)`, or an overlapped blue/green cutover. A quantisation change is
-refused rather than silently corrupting output. `evoserve watch` closes the loop:
-it polls a checkpoint directory and adopts each new same-geometry checkpoint
-automatically, verifies the engine still generates, and rolls back if it does not.
+`evoserve upgrade` derives the least disruptive safe action: an in-process
+scheduler rebind, an in-place `reload_weights` behind `pause(mode=keep)`, or a
+new process for launch-time/model-geometry changes. Exact checkpoint-config
+compatibility is required for in-place weight swaps; matching folder names are
+not evidence. Quantization and dtype changes require a new process.
+`evoserve watch` adopts only complete same-config checkpoints, records the live
+weight version, prevents duplicate watchers, and can recover a crash or
+rollback to the last-known-good weights. A production blue/green cutover still
+requires a persistent router; EvoServe does not claim a local one-shot proxy
+as a durable traffic switch.
 
 ![Live upgrade ladder](results/live-upgrade-ladder.png)
 
-Measured on the test cluster, a 7B weight swap stalled the queue for **2.83 s**
-against a **252 s** cold restart, with the serving PID unchanged. See
-[results/live-upgrade.md](results/live-upgrade.md) for the receipts and
-[docs/LIVE_UPGRADE.md](docs/LIVE_UPGRADE.md) for the mechanism and its limits.
+Measured on the test cluster, a same-config **9B bf16** checkpoint changed the
+generated answer, a rejected update returned the exact original token IDs, and
+the watcher adopted the known-good candidate without changing the API-server
+or engine-core PID. During the update, a client received all 512 streamed
+tokens. The queue was deliberately paused with `clear_cache=true`, so in-flight
+decoding can be preempted and recomputed; this is not lock-free service or
+zero-added-latency. The real test's watcher drain took **3.41 s**. The
+recorded rollout overlapped **4.47 s** of the stream; the stream ran **14.91 s**
+from first token to end. Server startup took **84 s** on the measured run. See
+[results/live-reload-9b/9b-live-reload-smoke.json](results/live-reload-9b/9b-live-reload-smoke.json) for
+the raw test receipt.
 
 ### Simulated paper reproduction
 
@@ -115,6 +126,57 @@ Speedups are relative to the stock engine. Absolute TPS in EvoServe is not
 hardware-calibrated (Llama@H100 lands at 1,225 vs. the paper's 2,100 TPS), so
 only the ratio is claimed.
 
+### Speculative decoding: measured and guarded
+
+Qwen3.8-27B-FP8 with DFlash2 showed a workload-dependent trade-off on 2×L20:
+four DFlash tokens yielded a strong low-concurrency win but a modest high-load
+win: in 36 fresh vLLM benchmark results, the c=1 median rose from **44.84 to
+109.56 tok/s** (**2.44×**) and the c=8 median from **201.04 to 341.28 tok/s**
+(**1.70×**); at c=16, DFlash4 reached **413.51 tok/s** vs. **308.40** plain
+(**1.34×**). Per-request TPOT at c=8 was 16.47 ms vs. 26.05 ms plain. The test
+used explicit client concurrency 1/4/8/16; vLLM's observed in-flight requests
+are reported separately because that counter can be higher than the client
+limit at c=16. Three runs, raw benchmark receipts, the plot, acceptance counts,
+and per-arm throughput variation are retained in
+[results/dflash-policy-20261209](results/dflash-policy-20261209/README.md).
+
+The cluster's vLLM build has native
+`num_speculative_tokens_per_batch_size` support. A candidate can propose this
+experimental schedule:
+
+```json
+{
+  "max_num_seqs": 16,
+  "speculative_config": {
+    "method": "dflash",
+    "model": "/draft",
+    "num_speculative_tokens": 4,
+    "num_speculative_tokens_per_batch_size": [[1, 8, 4], [9, 16, 0]]
+  }
+}
+```
+
+It was measured as a **candidate policy**, not promoted over fixed K=4. At
+client c=16, adaptive K4/0 delivered **331.20 tok/s** vs. **413.51** fixed K=4
+and **308.40** plain; its 352.30 first run was not reproduced by the next two
+(331.20/328.22). The adaptive c=16 TPOT was 29.52 ms, essentially equal to
+plain's 29.53 ms, despite lower aggregate throughput. Fixed K=4 likewise has
+only three repetitions; use this as evidence about the test workload, not as a
+production default. The ranges must fit `max_num_seqs`; vLLM carries the
+preceding draft count through uncovered ranges.
+Real `serve`/`evolve` campaigns token-check speculative candidates against the
+same launch without speculation using deterministic greedy decoding and exact
+generated token IDs. The check uses 16 fixed prompts at active request
+concurrency 1/4/8/9/16 and configured schedule boundaries (bounded by
+`max_num_seqs`), then reruns for a fresh-process winner retest. Client
+concurrency is only a proxy for the scheduler's internal batch size; receipts
+do not prove which schedule branch each batch hit. `--skip-token-equivalence`
+is for diagnostics only; skipped speculative candidates cannot promote.
+
+SpecPilot's SGLang-specific token forcing and two-level verification are not
+ported. This is a vLLM DFlash correctness check, not a reproduction of SpecPilot
+or its reported acceleration.
+
 ## Quick start
 
 ```bash
@@ -123,7 +185,7 @@ pip install -e ".[dev]"
 # If your mirror cannot resolve setuptools during the build, use:
 # pip install --no-build-isolation -e ".[dev]"
 
-pytest -q                 # 54 tests: verifier, models, cost model, engine, search, vLLM backend, EvoServe loop
+pytest -q                 # verifier, model, search, serving, and rollout safety tests
 evoserve run              # ~3 min CPU; writes results/*.json and results/*.png
 ```
 
@@ -146,6 +208,12 @@ evoserve serve --model Qwen/Qwen3-8B \
   --baseline results/serving/baseline.json \
   --candidate '{"enable_prefix_caching": true}' \
   --repeats 2
+
+# DFlash proposals are checked for exact token-ID parity before promotion.
+evoserve serve --model Qwen/Qwen3.8-27B-FP8 \
+  --baseline results/serving/baseline.json \
+  --candidate-json deploy/candidates-27b-r2.json \
+  --repeats 3 --out results/serving/dflash-campaign
 ```
 
 See [docs/VLLM_BACKEND.md](docs/VLLM_BACKEND.md) for the engine choice, the Omni
@@ -232,8 +300,9 @@ src/evoserve/
     evolution.py        RISE loop: proposals + InfraRSI learning + TKCC seeds
     proposals.py        external agent proposal boundary
     vllm.py             real vLLM process manager and receipt builder
-    upgrade.py          5-rung planner: no-op, hot knob, weight swap, blue/green, restart
-    upgrade_runner.py   pause → reload_weights → resume, and a blue/green proxy
+    upgrade.py          change planner: no-op, hot knob, weight swap, blue/green
+    upgrade_runner.py   pause → reload_weights → resume, token probes, blue/green proxy
+    watch.py            durable checkpoint watcher, lease, rollback, degraded state
   experiments.py        end-to-end campaigns + figures
   ablations.py          tolerance, transfer, verifier-audit, TKCC context ablations
 ```

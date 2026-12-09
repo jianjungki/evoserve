@@ -12,6 +12,7 @@ work and for audits, but it is not comparable to the CPU-simulated paper tables.
 
 from __future__ import annotations
 
+import concurrent.futures
 import dataclasses
 import json
 import os
@@ -30,6 +31,129 @@ from ..contracts import ReceiptSigner, digest, new_attempt_id, utc_now
 
 class ServingError(RuntimeError):
     """A serving backend could not start, run, or produce a valid result."""
+
+
+SPECULATIVE_VALIDATION_PROMPTS = (
+    "The capital of France is",
+    "Explain why the sky appears blue in one sentence.",
+    "2 + 2 =",
+    "Write a one-line Python function that returns its input.",
+    "What is the next number: 1, 1, 2, 3, 5,",
+    "Summarize the purpose of a cache in one sentence.",
+    "Translate 'good morning' into Spanish.",
+    "Name three colors in a comma-separated list.",
+    "Complete this sentence: Reliable software should",
+    "What does HTTP status code 404 mean?",
+    "Give a concise definition of recursion.",
+    "Convert 12 inches to feet.",
+    "Return a JSON object with a single key named ok set to true.",
+    "What is the opposite of transparent?",
+    "Continue the sequence: 2, 4, 8, 16,",
+    "In one sentence, describe a database index.",
+)
+
+
+def verify_speculative_equivalence(
+    backend: Any,
+    candidate_knobs: Mapping[str, Any],
+    *,
+    max_tokens: int = 24,
+    timeout: float = 300.0,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Require exact greedy-token parity with the same launch minus speculation."""
+
+    if "speculative_config" not in candidate_knobs:
+        return {"required": False, "passed": True, "reason": "candidate is not speculative"}
+    evidence: dict[str, Any] = {"required": True, "passed": False, "samples": []}
+    if not enabled:
+        return {**evidence, "reason": "token equivalence skipped for diagnostics"}
+    spec = candidate_knobs["speculative_config"]
+    if not isinstance(spec, Mapping):
+        return {**evidence, "error": "speculative_config must be a JSON object"}
+    try:
+        schedule = spec.get("num_speculative_tokens_per_batch_size") or []
+        boundaries = {int(boundary) for start, end, _ in schedule for boundary in (start, end)}
+        max_num_seqs = int(candidate_knobs.get("max_num_seqs", max(16, max(boundaries, default=1))))
+        if max_num_seqs < 1 or any(boundary < 1 or boundary > max_num_seqs for boundary in boundaries):
+            raise ValueError("batch schedule exceeds max_num_seqs and cannot be fully validated")
+        levels = sorted(level for level in {1, 4, 8, 9, 16, *boundaries} if level <= max_num_seqs)
+    except (TypeError, ValueError) as exc:
+        return {**evidence, "error": str(exc)}
+    evidence.update(max_tokens=max_tokens, concurrency_levels=levels)
+    model = str(candidate_knobs.get("served_model_name") or backend.model)
+    baseline_knobs = {key: value for key, value in candidate_knobs.items() if key != "speculative_config"}
+    outputs: list[dict[tuple[int, int], list[int]]] = []
+    for mode, knobs in (("stock", baseline_knobs), ("speculative", candidate_knobs)):
+        try:
+            replica = backend.start_replica(knobs)
+            try:
+                samples: dict[tuple[int, int], list[int]] = {}
+                for concurrency in levels:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                        futures = [
+                            pool.submit(
+                                _greedy_token_ids,
+                                replica.base_url,
+                                model,
+                                SPECULATIVE_VALIDATION_PROMPTS[index % len(SPECULATIVE_VALIDATION_PROMPTS)],
+                                max_tokens=max_tokens,
+                                timeout=timeout,
+                            )
+                            for index in range(concurrency)
+                        ]
+                        for index, future in enumerate(futures):
+                            samples[concurrency, index] = future.result()
+                outputs.append(samples)
+            finally:
+                replica.stop()
+        except (ServingError, OSError, ValueError) as exc:
+            return {**evidence, "error": f"{mode}: {exc}"}
+    stock, speculative = outputs
+    evidence["samples"] = [
+        {
+            "concurrency": concurrency,
+            "sample": index,
+            "token_ids_match": stock_ids == speculative[concurrency, index],
+            "stock_tokens": len(stock_ids),
+            "speculative_tokens": len(speculative[concurrency, index]),
+        }
+        for (concurrency, index), stock_ids in stock.items()
+    ]
+    evidence["passed"] = all(sample["token_ids_match"] for sample in evidence["samples"])
+    return evidence
+
+
+def _greedy_token_ids(base_url: str, model: str, prompt: str, *, max_tokens: int, timeout: float) -> list[int]:
+    payload = json.dumps({
+        "model": model, "prompt": prompt, "max_tokens": max_tokens,
+        "temperature": 0, "seed": 0, "top_p": 1,
+        "stream": False, "return_token_ids": True,
+    }).encode()
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/completions", data=payload,
+        method="POST", headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ServingError(f"greedy token validation failed: {error}") from error
+    choices = result.get("choices") if isinstance(result, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ServingError("vLLM speculative validation returned an invalid completion")
+    choice = choices[0]
+    tokens = choice.get("token_ids")
+    if (
+        not isinstance(tokens, list)
+        or not tokens
+        or len(tokens) > max_tokens
+        or any(type(token) is not int or token < 0 for token in tokens)
+        or not isinstance(choice.get("text"), str)
+        or choice.get("finish_reason") not in ("stop", "length")
+    ):
+        raise ServingError("vLLM did not return valid generated token IDs for speculative validation")
+    return tokens
 
 
 OMNI_ONLY_FAMILIES = (
