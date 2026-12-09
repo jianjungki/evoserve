@@ -57,6 +57,8 @@ was not admissible before.
 
 ## 3. 4k decode: sequence count is the lever, and 64 is the knee
 
+![Concurrency scaling](concurrency-scaling.png)
+
 | max_num_seqs | output tok/s | TPOT |
 | ---: | ---: | ---: |
 | 8 | 272 | 26.5 ms |
@@ -70,6 +72,8 @@ Throughput is flat from 64 to 128 sequences, so the card is bandwidth-bound at
 a batch-throughput configuration, not an interactive one.
 
 ## 4. DFlash2: a latency tool, not a throughput tool
+
+![DFlash2 draft length](dflash-draft-length.png)
 
 Accepted length and per-position acceptance at 16 concurrent, 512 output:
 
