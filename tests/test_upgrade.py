@@ -15,6 +15,7 @@ from evoserve.serving.upgrade_runner import (
     WeightSwapError,
     apply_blue_green,
     apply_in_place,
+    swap_model_in_place,
 )
 
 
@@ -343,3 +344,93 @@ def test_blue_green_waits_for_inflight_before_stopping_old():
         proxy.stop()
         blue.close()
     assert stopped == [True]
+
+
+# ─── swap_model_in_place end-to-end tests ────────────────────────────────────
+
+import sys as _sys
+import subprocess as _subprocess
+import socket as _socket
+import time as _time
+import urllib.request as _urlrequest
+import urllib.error as _urlerror
+
+
+def _start_fake_server(start_path: str) -> tuple[str, "_subprocess.Popen"]:
+    """Start a real fake_server process; return (base_url, process)."""
+    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    proc = _subprocess.Popen(
+        [_sys.executable, "-m", "evoserve.serving.fake_server",
+         "--model", start_path, "--host", "127.0.0.1", "--port", str(port)],
+        stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT, text=True,
+    )
+    deadline = _time.monotonic() + 10.0
+    while _time.monotonic() < deadline:
+        try:
+            _urlrequest.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+            return f"http://127.0.0.1:{port}", proc
+        except (_urlerror.URLError, OSError):
+            _time.sleep(0.1)
+    proc.terminate()
+    raise RuntimeError("fake_server did not start in time")
+
+
+@pytest.fixture
+def same_config_checkpoints(tmp_path):
+    cfg = json.dumps({"model_type": "qwen2", "hidden_size": 128, "vocab_size": 1024})
+    for name in ("step-100", "step-200"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "config.json").write_text(cfg, encoding="utf-8")
+    return tmp_path / "step-100", tmp_path / "step-200"
+
+
+def test_swap_model_in_place_success(same_config_checkpoints):
+    current, proposed = same_config_checkpoints
+    url, proc = _start_fake_server(str(current))
+    try:
+        result = swap_model_in_place(url, str(current), str(proposed))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    assert result["strategy"] == "swap_model_in_place"
+    assert result["plan"]["rung"] == int(Rung.WEIGHT_SWAP)
+    assert result["in_place"]["drain_s"] >= result["in_place"]["reload_s"]
+    assert isinstance(result["pre_token_ids"], list) and result["pre_token_ids"]
+    assert isinstance(result["post_token_ids"], list) and result["post_token_ids"]
+    # fake_server seeds token_ids from weight_version which changes on reload
+    assert result["output_changed"] is True
+
+
+def test_swap_model_in_place_raises_for_non_weight_swap(same_config_checkpoints, tmp_path):
+    current, _ = same_config_checkpoints
+    proposed = tmp_path / "other-arch"
+    proposed.mkdir()
+    (proposed / "config.json").write_text(
+        json.dumps({"model_type": "qwen2", "hidden_size": 256, "vocab_size": 1024}),
+        encoding="utf-8",
+    )
+    with pytest.raises(UpgradeError, match="BLUE_GREEN"):
+        swap_model_in_place("http://127.0.0.1:1", str(current), str(proposed))
+
+
+def test_swap_model_in_place_rollback_on_stable_violation(same_config_checkpoints):
+    current, proposed = same_config_checkpoints
+    url, proc = _start_fake_server(str(current))
+    try:
+        # require_output_stable triggers rollback because fake_server changes
+        # token_ids when weights_path changes (version_seed shifts).
+        with pytest.raises(WeightSwapError) as exc_info:
+            swap_model_in_place(
+                url, str(current), str(proposed),
+                require_output_stable=True,
+            )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    assert exc_info.value.restored is True

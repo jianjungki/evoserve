@@ -360,6 +360,8 @@ deferred optimizer updates, frozen/NaN loss, and unauthorized low precision.
 
 ## Paper-to-code map
 
+For a complete architecture overview with module boundaries and a full
+diagram, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 See [docs/METHOD_MAPPING.md](docs/METHOD_MAPPING.md) for a table that maps every
 claimed mechanism to the function that implements it, and
 [FIDELITY.md](FIDELITY.md) for the honest reproduction boundary.

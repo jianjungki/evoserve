@@ -352,6 +352,100 @@ def greedy_completion(
     }
 
 
+def swap_model_in_place(
+    base_url: str,
+    current_model: str,
+    proposed_model: str,
+    *,
+    served_model_name: str | None = None,
+    weight_version: str | None = None,
+    validation_prompt: str = "The capital of France is",
+    validation_tokens: int = 24,
+    pause_mode: str = "keep",
+    timeout: float = 600.0,
+    require_output_stable: bool = False,
+) -> dict[str, Any]:
+    """One-call in-place swap: plan, pre-probe, reload, validate, post-probe.
+
+    The pre-probe token IDs are the rollback reference. The post-probe
+    records whether generation actually changed, which an RL checkpoint
+    should and a hotfix usually should not. ``require_output_stable``
+    treats an output change as a failure, which makes ``apply_in_place``
+    reload the previous checkpoint before resuming.
+    """
+    from .upgrade import plan_upgrade
+
+    plan = plan_upgrade(
+        None,
+        None,
+        current_model=current_model,
+        proposed_model=proposed_model,
+        remote=True,
+    )
+    if plan.rung is not Rung.WEIGHT_SWAP:
+        raise UpgradeError(
+            f"change from {current_model!r} to {proposed_model!r} is classified as "
+            f"{plan.rung.name}, not WEIGHT_SWAP; use the appropriate upgrade path"
+        )
+
+    model_alias = served_model_name or plan.current_model
+
+    def probe() -> list[int]:
+        result = greedy_completion(
+            base_url,
+            model_alias,
+            validation_prompt,
+            max_tokens=validation_tokens,
+            timeout=timeout,
+        )
+        return list(result["token_ids"])
+
+    pre_token_ids = probe()
+
+    def validate() -> None:
+        post = probe()
+        if require_output_stable and post != pre_token_ids:
+            raise UpgradeError(
+                f"output changed after reload (require_output_stable): "
+                f"expected {pre_token_ids}, got {post}"
+            )
+
+    def verify_rollback() -> None:
+        restored = probe()
+        if restored != pre_token_ids:
+            raise UpgradeError(
+                f"rollback did not restore pre-swap output: "
+                f"expected {pre_token_ids}, got {restored}"
+            )
+
+    in_place = apply_in_place(
+        base_url,
+        plan,
+        weights_path=proposed_model,
+        weight_version=weight_version,
+        pause_mode=pause_mode,
+        timeout=timeout,
+        validate=validate,
+        verify_rollback=verify_rollback,
+    )
+
+    try:
+        post_token_ids = probe()
+        output_changed = post_token_ids != pre_token_ids
+    except UpgradeError:
+        post_token_ids = None
+        output_changed = True
+
+    return {
+        "strategy": "swap_model_in_place",
+        "plan": plan.to_dict(),
+        "in_place": in_place.to_dict(),
+        "pre_token_ids": pre_token_ids,
+        "post_token_ids": post_token_ids,
+        "output_changed": output_changed,
+    }
+
+
 def apply_blue_green(
     plan: UpgradePlan,
     *,
@@ -396,3 +490,5 @@ def apply_blue_green(
         switch_s=switch_s,
         old_drained=drained,
     )
+
+

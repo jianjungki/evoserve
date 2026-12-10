@@ -217,3 +217,99 @@ the model itself is changing. Pre/post probes only prove the new weights can
 serve; quality changes need a separate fixed acceptance set or model-update
 evaluator. Speculative decoding changes execution for the same target model,
 so token parity is the appropriate promotion check.
+
+## swap_model_in_place
+
+`swap_model_in_place` wraps the full plan → pre-probe → reload → validate →
+post-probe cycle in a single call.
+
+```python
+from evoserve.serving.upgrade_runner import swap_model_in_place, WeightSwapError
+
+result = swap_model_in_place(
+    "http://127.0.0.1:8000",
+    current_model="/models/step-0100",
+    proposed_model="/models/step-0101",
+    weight_version="1",           # stored in vLLM's weight-version marker
+    validation_tokens=24,         # greedy tokens to compare pre/post
+    require_output_stable=False,  # True → treat output change as failure
+)
+# result keys: strategy, plan, in_place, pre_token_ids, post_token_ids,
+#              output_changed
+```
+
+**`require_output_stable`** is for hotfixes where the weights should be
+semantically equivalent (bug fix, re-quantised shard). Set it `False` for RL
+checkpoint promotion, where the model is *intended* to change. When `True` and
+the post-reload probe differs from the pre-probe, `apply_in_place` reloads
+the previous checkpoint before resuming and raises `WeightSwapError` with
+`restored=True`.
+
+**Rollback guarantee.** The pre-probe token IDs are captured before the
+scheduler is paused. After a failed `validate` callback, `apply_in_place`
+calls `reload_weights` back to `current_model` and runs `verify_rollback`,
+which re-probes and asserts identity with the pre-probe. A `WeightSwapError`
+with `restored=False` means the rollback reload itself failed and the server
+is in an uncertain state; the watcher will mark `degraded` and halt for
+operator recovery.
+
+**Rung guard.** If the planner classifies the change as anything other than
+`WEIGHT_SWAP` (geometry difference, missing config, launch-flag mismatch),
+`swap_model_in_place` raises `UpgradeError` immediately without touching the
+server. Use `plan_upgrade` first when in doubt:
+
+```python
+from evoserve.serving.upgrade import plan_upgrade, Rung
+plan = plan_upgrade({}, {}, current_model="...", proposed_model="...")
+if plan.rung is Rung.WEIGHT_SWAP:
+    swap_model_in_place(url, ...)
+```
+
+## TP2 hot-swap on 2×L20 (Qwen3.8-27B-FP8)
+
+`deploy/live-swap-27b-tp2.yaml` runs `deploy/tools/validate_weight_swap_tp2.py`
+as a one-shot K8s Job on two L20 cards (HaMi scheduler, 44 GiB each).
+
+```bash
+kubectl apply -f deploy/live-swap-27b-tp2.yaml
+kubectl -n ai-services logs -f job/evoserve-live-swap-27b-tp2
+kubectl -n ai-services cp \
+  $(kubectl -n ai-services get pod -l job-name=evoserve-live-swap-27b-tp2 \
+      -o jsonpath='{.items[0].metadata.name}'):/work/results/live-swap-27b-tp2/swap.json \
+  results/live-swap-27b-tp2/swap.json
+```
+
+The script exercises the following sequence:
+
+1. **Stage** three checkpoints under `/work/results/live-swap-27b-tp2/`.
+   `step-0100` symlinks the original FP8 shards; `step-0101` and `step-0102`
+   are identical copies with `lm_head.weight` data zeroed. The shared model
+   PVC stays read-only throughout.
+2. **Start** `vllm serve` in TP2 dev-mode on `step-0100`
+   (`--tensor-parallel-size 2`, `--max-model-len 8192`,
+   `--gpu-memory-utilization 0.90`).
+3. **Rollback path**: `apply_in_place` loads `step-0101`, the `validate`
+   callback intentionally rejects, and the runner reloads `step-0100`.
+   Pre-probe and post-rollback token IDs must match.
+4. **Forward swap**: `swap_model_in_place` promotes `step-0101`.
+   `output_changed` must be `True` (zeroed `lm_head` produces different
+   greedy tokens for every prompt).
+5. **Concurrent stream test**: a 512-token streaming completion runs while
+   the watcher adopts `step-0102`. The stream must deliver all 512 tokens
+   across the cutover.
+6. **PID stability**: API-server and engine-core PIDs must be identical
+   before and after both swaps.
+
+Results are written to `/work/results/live-swap-27b-tp2/swap.json`.
+
+**TP2-specific constraints.** `reload_weights` via `/collective_rpc` reaches
+both ranks through vLLM's existing collective-RPC fan-out; each rank writes
+its tensor slice in place. CUDA graphs are not recaptured. The lm_head
+modification exercises the final projection, which appears in every forward
+pass and is split across ranks along the vocabulary dimension in TP2.
+Reload time will be higher than single-GPU because both ranks read from the
+same JuiceFS volume; contention on the network storage path dominates.
+
+This test does **not** establish TP2 correctness for mid-sequence KV state,
+quantisation-dtype changes, or dynamic-rank resharding. Those require
+separate validation.

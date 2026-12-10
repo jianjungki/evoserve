@@ -1,0 +1,90 @@
+# Hot-swap test for Qwen3.8-27B-FP8 on 2xL20 (TP2).
+#
+# validate_weight_swap_tp2.py and the updated upgrade_runner.py are injected
+# via ConfigMap so the existing image does not need to be rebuilt.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: evoserve-live-swap-27b-tp2
+  namespace: ai-services
+  labels:
+    app: evoserve
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      labels:
+        app: evoserve
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      nodeSelector:
+        gpu-group: L20
+      containers:
+        - name: runner
+          image: test-harbor.vzoom.com/library/evoserve:0.1.15
+          imagePullPolicy: IfNotPresent
+          workingDir: /opt/evoserve
+          command: ["bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              export PYTHONPATH=/opt/evoserve/src
+              export CUDA_VISIBLE_DEVICES=0,1
+              export HF_HUB_OFFLINE=1
+              export VLLM_LOGGING_LEVEL=INFO
+              python /scripts/validate_weight_swap_tp2.py \
+                --model /models/default/Qwen3.8-27B-FP8 \
+                --out /work/results/live-swap-27b-tp2 \
+                --stage-dir /dev/shm/stage \
+                --max-model-len 8192 \
+                --gpu-memory-utilization 0.90 \
+                --start-timeout 1200
+          resources:
+            requests:
+              cpu: "12"
+              memory: "96Gi"
+              nvidia.com/gpu: "2"
+              nvidia.com/gpucores: "100"
+              nvidia.com/gpumem: "44000"
+            limits:
+              cpu: "16"
+              memory: "160Gi"
+              nvidia.com/gpu: "2"
+              nvidia.com/gpucores: "100"
+              nvidia.com/gpumem: "44000"
+          volumeMounts:
+            - name: models
+              mountPath: /mnt/jfs
+              readOnly: true
+            - name: models
+              mountPath: /models
+              readOnly: true
+              subPath: models
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+            - name: scripts
+              mountPath: /scripts
+            - name: scripts
+              mountPath: /opt/evoserve/src/evoserve/serving/upgrade_runner.py
+              subPath: upgrade_runner.py
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: evoserve-juicefs
+        - name: work
+          persistentVolumeClaim:
+            claimName: evoserve-work
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+        - name: scripts
+          configMap:
+            name: evoserve-swap-runtime
+
+
