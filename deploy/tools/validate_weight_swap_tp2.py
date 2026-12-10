@@ -288,6 +288,7 @@ def main() -> None:
             url,
             str(original),
             str(changed),
+            served_model_name=MODEL_ALIAS,
             weight_version="1",
             validation_tokens=24,
         )

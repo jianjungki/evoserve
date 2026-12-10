@@ -31,11 +31,15 @@ spec:
           args:
             - |
               set -euo pipefail
+              # bash -lc reloads the login profile and resets PATH, dropping
+              # /opt/vllm/bin where the `vllm` executable lives.
+              export PATH=/opt/vllm/bin:$PATH
+              command -v vllm && vllm --version
               export PYTHONPATH=/opt/evoserve/src
               export CUDA_VISIBLE_DEVICES=0,1
               export HF_HUB_OFFLINE=1
               export VLLM_LOGGING_LEVEL=INFO
-              python /scripts/validate_weight_swap_tp2.py \
+              /opt/vllm/bin/python /scripts/validate_weight_swap_tp2.py \
                 --model /models/default/Qwen3.8-27B-FP8 \
                 --out /work/results/live-swap-27b-tp2 \
                 --stage-dir /dev/shm/stage \

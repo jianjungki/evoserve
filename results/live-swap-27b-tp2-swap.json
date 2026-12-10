@@ -1,0 +1,68 @@
+{
+  "model": "/models/default/Qwen3.8-27B-FP8",
+  "config": {
+    "tensor_parallel_size": 2,
+    "max_model_len": 8192,
+    "gpu_memory_utilization": 0.9,
+    "hardware": "2xL20 (46 GiB each)"
+  },
+  "pid": 303,
+  "engine_pids_before": [815],
+  "engine_pids_after": [815],
+  "pids_stable": true,
+  "startup_s": 837.3352697679657,
+  "changed_tensor": "lm_head.weight",
+  "changed_shard": "outside.safetensors",
+  "mutation": {
+    "shape": [248320, 5120],
+    "dtype": "BF16",
+    "data_offset_begin": 0,
+    "data_offset_end": 2542796800,
+    "bytes": 2542796800
+  },
+  "baseline": {
+    "text": " Paris.\nThe capital of Germany is Berlin.\nThe capital of Italy is Rome.\nThe capital of Spain is",
+    "finish_reason": "length"
+  },
+  "rollback": {
+    "message": "intentional rejection to exercise rollback; rollback verified",
+    "restored": true
+  },
+  "swap1": {
+    "current": "/dev/shm/stage/step-0100",
+    "proposed": "/dev/shm/stage/step-0101",
+    "rung": "WEIGHT_SWAP",
+    "recapture_graphs": false,
+    "needs_new_process": false,
+    "in_place": {
+      "pause_s": 0.025,
+      "reload_s": 5.995,
+      "resume_s": 0.004,
+      "drain_s": 6.03,
+      "weight_version_match": true
+    },
+    "output_changed": true
+  },
+  "swap2": {
+    "current": "/dev/shm/stage/step-0101",
+    "proposed": "/dev/shm/stage/step-0102",
+    "swap_started_s": 0.166,
+    "swap_finished_s": 7.712,
+    "adopted": [
+      {
+        "path": "/work/results/live-swap-27b-tp2/step-0100",
+        "rung": "WEIGHT_SWAP",
+        "applied": true,
+        "drain_s": 5.941,
+        "checks": {
+          "engine_generates": true,
+          "samples": 1
+        }
+      }
+    ],
+    "stream": {
+      "completed": true,
+      "tokens": 512
+    }
+  }
+}
